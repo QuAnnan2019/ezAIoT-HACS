@@ -91,7 +91,7 @@ def test_websocket_returns_redacted_panel_status() -> None:
     assert connection.result == (
         7,
         {
-            "integration_version": "0.2.3",
+            "integration_version": "0.2.4",
             "supported_count": 1,
             "records": [
                 {

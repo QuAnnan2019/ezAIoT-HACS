@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
 
 from homeassistant.config import async_hass_config_yaml
 from homeassistant.core import HomeAssistant
