@@ -47,9 +47,7 @@ def test_first_entry_registers_panel_websocket_and_coordinator() -> None:
 
     register_panel.assert_awaited_once_with(hass)
     register_ws.assert_called_once_with(hass)
-    hass.async_add_executor_job.assert_awaited_once_with(
-        service_type.return_value.ensure_managed_directory
-    )
+    hass.async_add_executor_job.assert_not_awaited()
     service_type.return_value.async_initialize.assert_awaited_once_with()
     coordinator.async_config_entry_first_refresh.assert_awaited_once_with()
     assert hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR] is coordinator

@@ -80,6 +80,34 @@ class EzaiotPanel extends HTMLElement {
     }
   }
 
+  async _createManagedDirectory() {
+    if (!this._hass || this._directoryAction) return;
+
+    this._directoryAction = true;
+    this._render();
+    try {
+      await this._hass.callWS({ type: "ezaiot/create_managed_directory" });
+      this._directoryPromptDismissed = true;
+      await this._loadStatus(true);
+    } catch (error) {
+      this._error = "Unable to create the managed Quirk directory.";
+    } finally {
+      this._directoryAction = false;
+      this._render();
+    }
+  }
+
+  async _copyYamlConfiguration() {
+    const yaml = "zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/";
+    try {
+      await navigator.clipboard.writeText(yaml);
+      this._error = null;
+    } catch (error) {
+      this._error = "Unable to copy the ZHA configuration.";
+    }
+    this._render();
+  }
+
   async _dismissCompletion() {
     if (!this._hass) return;
     await this._hass.callWS({ type: "ezaiot/dismiss_completion" });
@@ -136,15 +164,28 @@ class EzaiotPanel extends HTMLElement {
 
     const status = this._status;
     const release = status?.update_source;
+    const prerequisites = status?.quirk_prerequisites;
     const guidance = status?.guidance;
     const support = status?.support;
     const onboarding = status?.onboarding;
     const guidanceStep = this._guidanceStep(guidance);
-    const showGuidance = Boolean(guidanceStep && !this._guidanceDismissed);
     const isAdmin = this._hass?.user?.is_admin === true;
+    const showDirectoryDialog = Boolean(
+      prerequisites?.directory === "missing" && !this._directoryPromptDismissed,
+    );
+    const showYamlDialog = Boolean(
+      !showDirectoryDialog
+      && prerequisites?.yaml !== "configured"
+      && !this._yamlPromptDismissed,
+    );
+    const showPrerequisiteDialog = showDirectoryDialog || showYamlDialog;
+    const showGuidance = Boolean(
+      guidanceStep && !this._guidanceDismissed && !showPrerequisiteDialog,
+    );
     const actionInProgress = Boolean(this._releaseAction);
     const hasBackup = Boolean(release?.backup_version);
-    const canInstall = release?.state === "update_available";
+    const canInstall = prerequisites?.installable === true
+      && release?.state === "update_available";
     const releaseNotes = this._escape(release?.release_notes);
     const deviceContent = !status
       ? "<p class=\"muted\">Loading local compatibility status...</p>"
@@ -212,6 +253,7 @@ class EzaiotPanel extends HTMLElement {
             ${release?.available_version ? `<p class="muted">Installed: ${this._escape(release.installed_version || "none")} · Available: ${this._escape(release.available_version)}</p>` : ""}
             ${releaseNotes ? `<p class="muted" style="margin-top:12px">${releaseNotes}</p>` : ""}
             ${release?.restart_required ? "<p class=\"warning\" style=\"margin-top:12px\">Restart Home Assistant after deployment to load the Quirk.</p>" : ""}
+            ${prerequisites && !prerequisites.installable ? "<p class=\"warning\" style=\"margin-top:12px\">Complete the directory and ZHA configuration checks before installing a Quirk.</p>" : ""}
             ${isAdmin ? `
               <div class="release-actions">
                 <button data-release-action="ezaiot/check_release" ${actionInProgress ? "disabled" : ""}>Check approved Release</button>
@@ -237,7 +279,9 @@ class EzaiotPanel extends HTMLElement {
           </section>
         </div>
         ${showGuidance ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Guided setup"><div class="dialog setup-dialog"><p class="setup-step">${guidanceStep.label}</p><h2>${this._escape(guidanceStep.title)}</h2><p>${this._escape(guidanceStep.message)}</p>${guidanceStep.yaml ? `<pre>${this._escape(guidanceStep.yaml)}</pre>` : ""}<p class="muted" style="margin-top:12px">${this._escape(guidanceStep.detail)}</p><div class="release-actions"><button data-dismiss-guidance="true">Later</button></div></div></div>` : ""}
-        ${onboarding?.show_completion ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Setup complete"><div class="dialog"><h2>Setup complete</h2><p>The managed Quirk is active for a supported ZHA device.</p><p class="muted" style="margin-top:12px">Use Download ZHA diagnostics or Technical support if you need help. The review page is not available yet.</p><div class="release-actions"><button class="primary" data-dismiss-completion="true">Continue</button><button disabled>Review page coming soon</button></div></div></div>` : ""}
+        ${showDirectoryDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Create managed Quirk directory"><div class="dialog"><h2>Create the managed Quirk directory</h2><p>ezAIoT needs an empty directory at <code>/config/zha_quirks/ezaiot/</code> before it can install a managed Quirk. Existing directories and files are never changed.</p><p class="muted" style="margin-top:12px">Creating it does not modify your ZHA configuration.</p><div class="release-actions">${isAdmin ? `<button class="primary" data-create-directory="true" ${this._directoryAction ? "disabled" : ""}>Create directory</button>` : "<button disabled>Administrator required</button>"}<button data-dismiss-directory="true" ${this._directoryAction ? "disabled" : ""}>Later</button></div></div></div>` : ""}
+        ${showYamlDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Configure ZHA Quirk path"><div class="dialog setup-dialog"><h2>Configure the ZHA Quirk path</h2><p>Add this to your Home Assistant configuration, then save it. ezAIoT never changes this file for you.</p><pre>${this._escape("zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/")}</pre><p class="muted">Restart Home Assistant after saving. Use Recheck after you have updated the configuration.</p><div class="release-actions"><button data-copy-yaml="true">Copy configuration</button><button class="primary" data-recheck-prerequisites="true">Recheck</button><button data-dismiss-yaml="true">Later</button></div></div></div>` : ""}
+        ${onboarding?.show_completion && !showPrerequisiteDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Setup complete"><div class="dialog"><h2>Setup complete</h2><p>The managed Quirk is active for a supported ZHA device.</p><p class="muted" style="margin-top:12px">Use Download ZHA diagnostics or Technical support if you need help. The review page is not available yet.</p><div class="release-actions"><button class="primary" data-dismiss-completion="true">Continue</button><button disabled>Review page coming soon</button></div></div></div>` : ""}
         ${this._error ? `<p class="error">${this._error}</p>` : ""}
       </main>
     `;
@@ -270,6 +314,32 @@ class EzaiotPanel extends HTMLElement {
     this.shadowRoot.querySelector("[data-dismiss-completion]")?.addEventListener(
       "click",
       () => this._dismissCompletion(),
+    );
+    this.shadowRoot.querySelector("[data-create-directory]")?.addEventListener(
+      "click",
+      () => this._createManagedDirectory(),
+    );
+    this.shadowRoot.querySelector("[data-dismiss-directory]")?.addEventListener(
+      "click",
+      () => {
+        this._directoryPromptDismissed = true;
+        this._render();
+      },
+    );
+    this.shadowRoot.querySelector("[data-copy-yaml]")?.addEventListener(
+      "click",
+      () => this._copyYamlConfiguration(),
+    );
+    this.shadowRoot.querySelector("[data-recheck-prerequisites]")?.addEventListener(
+      "click",
+      () => this._loadStatus(true),
+    );
+    this.shadowRoot.querySelector("[data-dismiss-yaml]")?.addEventListener(
+      "click",
+      () => {
+        this._yamlPromptDismissed = true;
+        this._render();
+      },
     );
   }
 }

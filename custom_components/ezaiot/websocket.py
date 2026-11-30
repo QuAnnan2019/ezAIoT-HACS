@@ -22,6 +22,8 @@ from .coordinator import EzaiotCoordinator
 from .diagnostics import async_build_diagnostics
 from .guidance import Guidance, async_sync_guidance_notification, build_guidance
 from .models import CompatibilityState, DiscoveryResult
+from .quirk_prerequisites import QuirkPrerequisiteStatus
+from .release_deployer import ReleaseDeploymentError
 from .release_models import UnsignedReleaseState
 from .release_service import UnsignedReleaseService
 from .support import support_resources
@@ -50,6 +52,15 @@ def _guidance_payload(guidance: Guidance) -> dict[str, object]:
         "title": guidance.title,
         "message": guidance.message,
         "actionable": guidance.actionable,
+    }
+
+
+def _prerequisite_payload(status: QuirkPrerequisiteStatus) -> dict[str, object]:
+    """Return only the prerequisite state the panel needs to guide the user."""
+    return {
+        "directory": status.directory.value,
+        "yaml": status.yaml.value,
+        "installable": status.installable,
     }
 
 
@@ -115,7 +126,8 @@ async def websocket_get_status(
             for record in coordinator.data.records
         )
 
-    release_state = _release_service(hass).state
+    release_service = _release_service(hass)
+    release_state = release_service.state
     discovery = DiscoveryResult(
         state=(
             CompatibilityState.SUPPORTED if records else CompatibilityState.NOT_FOUND
@@ -130,6 +142,9 @@ async def websocket_get_status(
             "records": records,
             "guidance": _guidance_payload(build_guidance(discovery, release_state)),
             "update_source": _release_state_payload(release_state),
+            "quirk_prerequisites": _prerequisite_payload(
+                await release_service.async_prerequisite_status()
+            ),
             "onboarding": await _onboarding_payload(hass, release_state, len(records)),
             "support": support_resources(),
         },
@@ -170,6 +185,30 @@ async def websocket_download_diagnostics(
         )
         return
     connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "ezaiot/create_managed_directory"}
+)
+@websocket_api.async_response
+async def websocket_create_managed_directory(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, object],
+) -> None:
+    """Create the managed directory after an administrator confirms it."""
+    try:
+        status = await _release_service(hass).async_create_managed_directory()
+    except (ReleaseDeploymentError, OSError):
+        connection.send_error(
+            msg["id"],
+            "managed_directory_failed",
+            "Unable to create the managed Quirk directory.",
+        )
+        return
+    _sync_guidance(hass)
+    connection.send_result(msg["id"], _prerequisite_payload(status))
 
 
 @websocket_api.require_admin
@@ -225,6 +264,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_get_status)
     websocket_api.async_register_command(hass, websocket_dismiss_completion)
     websocket_api.async_register_command(hass, websocket_download_diagnostics)
+    websocket_api.async_register_command(hass, websocket_create_managed_directory)
     websocket_api.async_register_command(hass, websocket_check_release)
     websocket_api.async_register_command(hass, websocket_install_release)
     websocket_api.async_register_command(hass, websocket_rollback_release)
