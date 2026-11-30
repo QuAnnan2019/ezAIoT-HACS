@@ -23,6 +23,7 @@ from .diagnostics import async_build_diagnostics
 from .guidance import Guidance, async_sync_guidance_notification, build_guidance
 from .models import CompatibilityState, DiscoveryResult
 from .quirk_prerequisites import QuirkPrerequisiteStatus
+from .release_deployer import ReleaseDeploymentError
 from .release_models import UnsignedReleaseState
 from .release_service import UnsignedReleaseService
 from .support import support_resources
@@ -197,7 +198,15 @@ async def websocket_create_managed_directory(
     msg: dict[str, object],
 ) -> None:
     """Create the managed directory after an administrator confirms it."""
-    status = await _release_service(hass).async_create_managed_directory()
+    try:
+        status = await _release_service(hass).async_create_managed_directory()
+    except (ReleaseDeploymentError, OSError):
+        connection.send_error(
+            msg["id"],
+            "managed_directory_failed",
+            "Unable to create the managed Quirk directory.",
+        )
+        return
     _sync_guidance(hass)
     connection.send_result(msg["id"], _prerequisite_payload(status))
 

@@ -19,6 +19,7 @@ from custom_components.ezaiot.quirk_prerequisites import (
     QuirkPrerequisiteStatus,
     YamlStatus,
 )
+from custom_components.ezaiot.release_deployer import ReleaseDeploymentError
 from custom_components.ezaiot.release_models import ReleaseStatus, UnsignedReleaseState
 from custom_components.ezaiot.websocket import (
     async_register_websocket_commands,
@@ -39,6 +40,9 @@ class Connection:
 
     def send_result(self, message_id: int, result: dict[str, object]) -> None:
         self.result = (message_id, result)
+
+    def send_error(self, message_id: int, code: str, message: str) -> None:
+        self.error = (message_id, code, message)
 
 
 def test_websocket_returns_redacted_panel_status() -> None:
@@ -211,4 +215,28 @@ def test_create_directory_websocket_returns_redacted_status() -> None:
     assert connection.result == (
         9,
         {"directory": "ready", "yaml": "configured", "installable": True},
+    )
+
+
+def test_create_directory_websocket_returns_safe_error_on_failure() -> None:
+    service = SimpleNamespace(
+        async_create_managed_directory=AsyncMock(
+            side_effect=ReleaseDeploymentError("Managed Quirk path must be a directory")
+        )
+    )
+    hass = SimpleNamespace(data={DOMAIN: {DATA_RELEASE_SERVICE: service}})
+    connection = Connection()
+
+    asyncio.run(
+        websocket_create_managed_directory.__wrapped__.__wrapped__(
+            hass,
+            connection,
+            {"id": 10, "type": "ezaiot/create_managed_directory"},
+        )
+    )
+
+    assert connection.error == (
+        10,
+        "managed_directory_failed",
+        "Unable to create the managed Quirk directory.",
     )
