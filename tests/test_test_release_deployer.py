@@ -59,6 +59,36 @@ def test_ensure_managed_directory_preserves_existing_directory_contents(
     assert user_file.read_text(encoding="utf-8") == "user"
 
 
+def test_ensure_managed_directory_rejects_a_file_at_managed_path(
+    tmp_path: Path,
+) -> None:
+    managed_path = tmp_path / "zha_quirks" / "ezaiot"
+    managed_path.parent.mkdir()
+    managed_path.write_text("user file", encoding="utf-8")
+
+    with pytest.raises(ReleaseDeploymentError, match="directory"):
+        UnsignedReleaseDeployer(tmp_path).ensure_managed_directory()
+
+
+def test_deploy_uses_the_managed_directory_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployer = UnsignedReleaseDeployer(tmp_path)
+    ensure = deployer.ensure_managed_directory
+    calls = 0
+
+    def guarded_ensure() -> None:
+        nonlocal calls
+        calls += 1
+        ensure()
+
+    monkeypatch.setattr(deployer, "ensure_managed_directory", guarded_ensure)
+
+    deployer.deploy("0.0.1", _package([("rti_tek_etrv_zb01.py", b"first")]))
+
+    assert calls == 1
+
+
 def test_deployer_installs_to_configured_quirk_root_and_keeps_user_files(
     tmp_path: Path,
 ) -> None:

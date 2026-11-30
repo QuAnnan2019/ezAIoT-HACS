@@ -47,16 +47,25 @@ class UnsignedReleaseDeployer:
         self._backup_path = self._quirks_root / RELEASE_BACKUP_DIRECTORY
 
     def ensure_managed_directory(self) -> None:
-        """Create the empty ezAIoT Quirk directory only when it is absent."""
-        if self._quirks_root.exists():
+        """Create the managed directory while preserving valid existing contents."""
+        if self._quirks_root.is_symlink() or (
+            self._quirks_root.exists() and not self._quirks_root.is_dir()
+        ):
+            raise ReleaseDeploymentError("Managed Quirk path must be a directory")
+        if self._quirks_root.is_dir():
             return
-        self._quirks_root.mkdir(parents=True)
+        try:
+            self._quirks_root.mkdir(parents=True)
+        except OSError as err:
+            raise ReleaseDeploymentError(
+                "Unable to create managed Quirk directory"
+            ) from err
 
     def deploy(self, version: str, package: bytes) -> DeploymentState:
         """Extract a flat package and activate its files at the Quirk root."""
         if not 0 < len(package) <= RELEASE_MAX_PACKAGE_BYTES:
             raise ReleaseDeploymentError("Test package is too large")
-        self._quirks_root.mkdir(parents=True, exist_ok=True)
+        self.ensure_managed_directory()
         stage_path = self._quirks_root / f".ezaiot-stage-{uuid.uuid4().hex}"
         previous_version = self._read_version(self._quirks_root)
         moved_current = False
