@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from struct import unpack
 
 from custom_components.ezaiot.const import INTEGRATION_VERSION
 
@@ -35,3 +36,20 @@ def test_panel_module_url_is_versioned() -> None:
     from custom_components.ezaiot.const import PANEL_MODULE_URL
 
     assert PANEL_MODULE_URL.endswith(f"?v={INTEGRATION_VERSION}")
+
+
+def test_local_brand_assets_follow_home_assistant_conventions() -> None:
+    """Home Assistant 2026.3+ serves custom images from brand/ only."""
+    brand_dir = Path("custom_components/ezaiot/brand")
+
+    for filename, expected_size in {
+        "icon.png": 256,
+        "icon@2x.png": 512,
+        "dark_icon.png": 256,
+        "dark_icon@2x.png": 512,
+    }.items():
+        image = brand_dir / filename
+        png = image.read_bytes()
+
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        assert unpack(">II", png[16:24]) == (expected_size, expected_size)
