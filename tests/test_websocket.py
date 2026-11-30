@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from custom_components.ezaiot.const import (
     DATA_COORDINATOR,
@@ -13,9 +14,15 @@ from custom_components.ezaiot.models import (
     DiscoveryResult,
     SupportRecord,
 )
+from custom_components.ezaiot.quirk_prerequisites import (
+    DirectoryStatus,
+    QuirkPrerequisiteStatus,
+    YamlStatus,
+)
 from custom_components.ezaiot.release_models import ReleaseStatus, UnsignedReleaseState
 from custom_components.ezaiot.websocket import (
     async_register_websocket_commands,
+    websocket_create_managed_directory,
     websocket_download_diagnostics,
     websocket_get_status,
 )
@@ -59,7 +66,14 @@ def test_websocket_returns_redacted_panel_status() -> None:
         data={
             DOMAIN: {
                 "entry-1": {DATA_COORDINATOR: SimpleNamespace(data=result)},
-                DATA_RELEASE_SERVICE: SimpleNamespace(state=release_state),
+                DATA_RELEASE_SERVICE: SimpleNamespace(
+                    state=release_state,
+                    async_prerequisite_status=AsyncMock(
+                        return_value=QuirkPrerequisiteStatus(
+                            DirectoryStatus.MISSING, YamlStatus.MISMATCH
+                        )
+                    ),
+                ),
                 DATA_ONBOARDING_STATE: Onboarding(),
             }
         }
@@ -108,6 +122,11 @@ def test_websocket_returns_redacted_panel_status() -> None:
                 "restart_required": True,
                 "message": "A test Release is ready to install.",
                 "test_mode": True,
+            },
+            "quirk_prerequisites": {
+                "directory": "missing",
+                "yaml": "mismatch",
+                "installable": False,
             },
             "onboarding": {"show_completion": True, "review_url": None},
             "support": {
@@ -164,4 +183,32 @@ def test_registers_diagnostics_websocket_once(monkeypatch) -> None:
 
     assert websocket_download_diagnostics in registered
     assert registered.count(websocket_download_diagnostics) == 1
+    assert websocket_create_managed_directory in registered
+    assert registered.count(websocket_create_managed_directory) == 1
     assert hass.data[DATA_WEBSOCKET_REGISTERED] is True
+
+
+def test_create_directory_websocket_returns_redacted_status() -> None:
+    service = SimpleNamespace(
+        async_create_managed_directory=AsyncMock(
+            return_value=QuirkPrerequisiteStatus(
+                DirectoryStatus.READY, YamlStatus.CONFIGURED
+            )
+        )
+    )
+    hass = SimpleNamespace(data={DOMAIN: {DATA_RELEASE_SERVICE: service}})
+    connection = Connection()
+
+    asyncio.run(
+        websocket_create_managed_directory.__wrapped__.__wrapped__(
+            hass,
+            connection,
+            {"id": 9, "type": "ezaiot/create_managed_directory"},
+        )
+    )
+
+    service.async_create_managed_directory.assert_awaited_once_with()
+    assert connection.result == (
+        9,
+        {"directory": "ready", "yaml": "configured", "installable": True},
+    )
