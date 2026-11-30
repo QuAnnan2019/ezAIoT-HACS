@@ -1,5 +1,6 @@
 """Static contracts for the local-only ezAIoT panel module."""
 
+import subprocess
 from pathlib import Path
 
 PANEL_MODULE = (
@@ -52,6 +53,42 @@ def test_panel_renders_unsigned_test_release_controls() -> None:
     assert "Setup complete" in source
     assert "ezaiot/dismiss_completion" in source
     assert 'customElements.define("ezaiot-panel", EzaiotPanel)' in source
+
+
+def test_resume_setup_restarts_at_the_first_incomplete_prerequisite() -> None:
+    """Later must not make a missing managed directory unreachable."""
+    script = f"""
+      globalThis.HTMLElement = class {{}};
+      globalThis.customElements = {{ define() {{}} }};
+      const source = {PANEL_MODULE.read_text(encoding="utf-8")!r}
+        + "\\nglobalThis.PanelUnderTest = EzaiotPanel;";
+      eval(source);
+      const panel = new globalThis.PanelUnderTest();
+      panel._status = {{
+        quirk_prerequisites: {{ directory: "missing", yaml: "mismatch" }},
+      }};
+      panel._setupDismissed = true;
+      panel._resumeSetup();
+      if (panel._setupStep !== 0) {{
+        throw new Error(`expected directory step, got ${{panel._setupStep}}`);
+      }}
+      panel._nextSetupStep();
+      if (panel._setupStep !== 1) {{
+        throw new Error(`expected YAML step, got ${{panel._setupStep}}`);
+      }}
+      panel._previousSetupStep();
+      if (panel._setupStep !== 0) {{
+        throw new Error(`expected directory step after Previous, got ${{panel._setupStep}}`);
+      }}
+      panel._nextSetupStep();
+      panel._nextSetupStep();
+      panel._nextSetupStep();
+      if (panel._setupStep !== null || !panel._setupDismissed) {{
+        throw new Error("expected Finish to close the setup guide");
+      }}
+    """
+
+    subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
 
 def test_options_guidance_mentions_the_required_zha_path() -> None:
