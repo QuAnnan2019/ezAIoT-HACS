@@ -11,6 +11,12 @@ from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers.storage import Store
 
 from .managed_quirks import ManagedQuirk
+from .quirk_prerequisites import (
+    DirectoryStatus,
+    ManagedQuirkPrerequisites,
+    QuirkPrerequisiteStatus,
+    YamlStatus,
+)
 from .release_client import ReleaseClientError, UnsignedReleaseClient
 from .release_deployer import ReleaseDeploymentError, UnsignedReleaseDeployer
 from .release_models import (
@@ -32,6 +38,7 @@ class UnsignedReleaseService:
         client: UnsignedReleaseClient | None = None,
         deployer: UnsignedReleaseDeployer | None = None,
         store: Store[dict[str, object]] | None = None,
+        prerequisites: Any | None = None,
     ) -> None:
         """Build the service using HA's shared client session and configuration."""
         self._hass = hass
@@ -47,6 +54,9 @@ class UnsignedReleaseService:
             _STORE_KEY,
             private=True,
             atomic_writes=True,
+        )
+        self._prerequisites = prerequisites or ManagedQuirkPrerequisites(
+            hass, self._deployer
         )
         self._lock = asyncio.Lock()
         self._candidate: UnsignedReleaseCandidate | None = None
@@ -71,9 +81,16 @@ class UnsignedReleaseService:
         """Return only active Release signatures, never local file paths."""
         return self._managed_quirks
 
-    def ensure_managed_directory(self) -> None:
-        """Ensure the configured empty Quirk directory is present."""
-        self._deployer.ensure_managed_directory()
+    async def async_prerequisite_status(self) -> QuirkPrerequisiteStatus:
+        """Return redacted directory and effective YAML configuration status."""
+        return await self._prerequisites.async_status()
+
+    async def async_create_managed_directory(self) -> QuirkPrerequisiteStatus:
+        """Create the managed directory after explicit administrator consent."""
+        await self._hass.async_add_executor_job(
+            self._deployer.ensure_managed_directory
+        )
+        return await self.async_prerequisite_status()
 
     async def async_initialize(self) -> UnsignedReleaseState:
         """Load the minimal persisted installation record."""
@@ -144,8 +161,29 @@ class UnsignedReleaseService:
                 candidate.version, self._state.installed_version
             ):
                 raise ValueError("A newer checked test Release is required")
+            prerequisites = await self.async_prerequisite_status()
+            if prerequisites.yaml is not YamlStatus.CONFIGURED:
+                self._state = self._replace(
+                    status=ReleaseStatus.VERIFICATION_FAILED,
+                    restart_required=False,
+                    message="Configure the ZHA custom Quirk path before installing.",
+                )
+                return self._state
+            if prerequisites.directory in {
+                DirectoryStatus.INVALID,
+                DirectoryStatus.UNAVAILABLE,
+            }:
+                self._state = self._replace(
+                    status=ReleaseStatus.VERIFICATION_FAILED,
+                    restart_required=False,
+                    message="Unable to prepare the managed Quirk directory.",
+                )
+                return self._state
             self._state = self._replace(status=ReleaseStatus.INSTALLING, message="Installing test Release.")
             try:
+                await self._hass.async_add_executor_job(
+                    self._deployer.ensure_managed_directory
+                )
                 package = await self._client.async_download_package(candidate)
                 deployed = await self._hass.async_add_executor_job(
                     self._deployer.deploy, candidate.version, package

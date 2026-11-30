@@ -5,6 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from custom_components.ezaiot.quirk_prerequisites import (
+    DirectoryStatus,
+    QuirkPrerequisiteStatus,
+    YamlStatus,
+)
 from custom_components.ezaiot.release_models import (
     DeploymentState,
     ReleaseAsset,
@@ -47,6 +52,7 @@ class FakeDeployer:
 
     def __init__(self, managed: bool = True) -> None:
         self.deployments: list[tuple[str, bytes]] = []
+        self.directory_checks = 0
         self.rollbacks = 0
         self.managed = managed
 
@@ -54,12 +60,25 @@ class FakeDeployer:
         self.deployments.append((version, package))
         return DeploymentState(version, "0.0.1", None, None)
 
+    def ensure_managed_directory(self) -> None:
+        self.directory_checks += 1
+
     def rollback(self) -> DeploymentState:
         self.rollbacks += 1
         return DeploymentState("0.0.1", "0.0.2", None, None)
 
     def managed_quirks(self) -> tuple[object, ...]:
         return (object(),) if self.managed else ()
+
+
+class FakePrerequisites:
+    """Return a selected prerequisite status without reading configuration."""
+
+    def __init__(self, status: QuirkPrerequisiteStatus) -> None:
+        self.status = status
+
+    async def async_status(self) -> QuirkPrerequisiteStatus:
+        return self.status
 
 
 async def _run_in_executor(func: object, *args: object) -> object:
@@ -80,12 +99,21 @@ def _service(
     client: FakeClient | None = None,
     deployer: FakeDeployer | None = None,
     store: FakeStore | None = None,
+    prerequisites: FakePrerequisites | None = None,
 ) -> tuple[UnsignedReleaseService, FakeClient, FakeDeployer, FakeStore]:
     client = client or FakeClient(_candidate())
     deployer = deployer or FakeDeployer()
     store = store or FakeStore()
     hass = SimpleNamespace(async_add_executor_job=_run_in_executor)
-    return UnsignedReleaseService(hass, client, deployer, store), client, deployer, store
+    prerequisites = prerequisites or FakePrerequisites(
+        QuirkPrerequisiteStatus(DirectoryStatus.READY, YamlStatus.CONFIGURED)
+    )
+    return (
+        UnsignedReleaseService(hass, client, deployer, store, prerequisites),
+        client,
+        deployer,
+        store,
+    )
 
 
 def test_check_then_install_persists_only_redacted_release_state() -> None:
@@ -131,6 +159,33 @@ def test_missing_managed_directory_allows_current_release_reinstall() -> None:
     assert checked.status is ReleaseStatus.UPDATE_AVAILABLE
     assert installed.installed_version == "0.1.0"
     assert deployer.deployments == [("0.1.0", b"package")]
+
+
+def test_install_stops_before_download_when_yaml_is_not_configured() -> None:
+    prerequisites = FakePrerequisites(
+        QuirkPrerequisiteStatus(DirectoryStatus.READY, YamlStatus.MISMATCH)
+    )
+    service, client, deployer, _ = _service(prerequisites=prerequisites)
+
+    asyncio.run(service.async_initialize())
+    asyncio.run(service.async_check())
+    state = asyncio.run(service.async_install())
+
+    assert state.status is ReleaseStatus.VERIFICATION_FAILED
+    assert client.downloads == 0
+    assert deployer.directory_checks == 0
+    assert deployer.deployments == []
+
+
+def test_install_checks_the_directory_before_downloading() -> None:
+    service, client, deployer, _ = _service()
+
+    asyncio.run(service.async_initialize())
+    asyncio.run(service.async_check())
+    asyncio.run(service.async_install())
+
+    assert deployer.directory_checks == 1
+    assert client.downloads == 1
 
 
 def test_rollback_requires_backup_and_swaps_persisted_versions() -> None:
