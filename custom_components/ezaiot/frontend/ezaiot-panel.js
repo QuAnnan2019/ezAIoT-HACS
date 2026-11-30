@@ -18,6 +18,9 @@ class EzaiotPanel extends HTMLElement {
     this._render();
     try {
       this._status = await this._hass.callWS({ type: "ezaiot/status" });
+      if (this._setupStep === undefined && !this._setupDismissed) {
+        this._setupStep = this._firstIncompleteSetupStep();
+      }
       this._error = null;
     } catch (error) {
       this._error = "Unable to load local ezAIoT status.";
@@ -87,7 +90,6 @@ class EzaiotPanel extends HTMLElement {
     this._render();
     try {
       await this._hass.callWS({ type: "ezaiot/create_managed_directory" });
-      this._directoryPromptDismissed = true;
       await this._loadStatus(true);
     } catch (error) {
       this._error = "Unable to create the managed Quirk directory.";
@@ -159,6 +161,62 @@ class EzaiotPanel extends HTMLElement {
     this._render();
   }
 
+  _firstIncompleteSetupStep() {
+    const prerequisites = this._status?.quirk_prerequisites;
+    if (prerequisites?.directory === "missing") return 0;
+    if (prerequisites?.yaml !== "configured") return 1;
+    return 2;
+  }
+
+  _resumeSetup() {
+    this._setupDismissed = false;
+    this._setupStep = this._firstIncompleteSetupStep();
+    this._render();
+  }
+
+  _dismissSetup() {
+    this._setupDismissed = true;
+    this._setupStep = null;
+    this._render();
+  }
+
+  _previousSetupStep() {
+    if (this._setupStep > 0) this._setupStep -= 1;
+    this._render();
+  }
+
+  _nextSetupStep() {
+    if (this._setupStep < 2) {
+      this._setupStep += 1;
+    } else {
+      this._dismissSetup();
+      return;
+    }
+    this._render();
+  }
+
+  _renderSetupDialog(prerequisites, guidanceStep, isAdmin) {
+    const navigation = (previousDisabled = false, nextLabel = "Next") => `
+      <div class="release-actions">
+        <button data-setup-previous="true" ${previousDisabled ? "disabled" : ""}>Previous</button>
+        <button class="primary" data-setup-next="true">${nextLabel}</button>
+        <button data-dismiss-setup="true">Later</button>
+      </div>`;
+
+    if (this._setupStep === 0) {
+      return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Create managed Quirk directory"><div class="dialog setup-dialog"><p class="setup-step">Step 1 of 3</p><h2>Create the managed Quirk directory</h2><p>ezAIoT needs an empty directory at <code>/config/zha_quirks/ezaiot/</code> before it can install a managed Quirk. Existing directories and files are never changed.</p><p class="muted" style="margin-top:12px">Creating it does not modify your ZHA configuration.</p><div class="release-actions">${isAdmin ? `<button class="primary" data-create-directory="true" ${this._directoryAction ? "disabled" : ""}>Create directory</button>` : "<button disabled>Administrator required</button>"}</div>${navigation(true)}</div></div>`;
+    }
+
+    if (this._setupStep === 1) {
+      return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Configure ZHA Quirk path"><div class="dialog setup-dialog"><p class="setup-step">Step 2 of 3</p><h2>Configure the ZHA Quirk path</h2><p>Add this to configuration.yaml, then save it. ezAIoT never changes this file for you.</p><pre>${this._escape("zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/")}</pre><p class="muted">Restart Home Assistant after saving. Use Recheck after you have updated the configuration.</p><div class="release-actions"><button data-copy-yaml="true">Copy configuration</button><button data-recheck-prerequisites="true">Recheck</button></div>${navigation()}</div></div>`;
+    }
+
+    const title = guidanceStep?.title || "Check and install the approved Quirk";
+    const message = guidanceStep?.message || "Check the approved Release, then install it after the directory and ZHA path are ready.";
+    const detail = guidanceStep?.detail || "Home Assistant must be restarted after installation so ZHA can load the Quirk.";
+    return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Install approved Quirk"><div class="dialog setup-dialog"><p class="setup-step">Step 3 of 3</p><h2>${this._escape(title)}</h2><p>${this._escape(message)}</p><p class="muted" style="margin-top:12px">${this._escape(detail)}</p>${navigation(false, "Finish")}</div></div>`;
+  }
+
   _render() {
     if (!this.shadowRoot) return;
 
@@ -170,17 +228,13 @@ class EzaiotPanel extends HTMLElement {
     const onboarding = status?.onboarding;
     const guidanceStep = this._guidanceStep(guidance);
     const isAdmin = this._hass?.user?.is_admin === true;
-    const showDirectoryDialog = Boolean(
-      prerequisites?.directory === "missing" && !this._directoryPromptDismissed,
-    );
-    const showYamlDialog = Boolean(
-      !showDirectoryDialog
-      && prerequisites?.yaml !== "configured"
-      && !this._yamlPromptDismissed,
-    );
-    const showPrerequisiteDialog = showDirectoryDialog || showYamlDialog;
+    const showSetupDialog = Number.isInteger(this._setupStep);
     const showGuidance = Boolean(
-      guidanceStep && !this._guidanceDismissed && !showPrerequisiteDialog,
+      guidanceStep && !this._guidanceDismissed && !showSetupDialog
+        && prerequisites?.installable === true,
+    );
+    const showContinueSetup = Boolean(
+      prerequisites && !prerequisites.installable && !showSetupDialog,
     );
     const actionInProgress = Boolean(this._releaseAction);
     const hasBackup = Boolean(release?.backup_version);
@@ -236,7 +290,7 @@ class EzaiotPanel extends HTMLElement {
             <p class="subtitle">Local device compatibility, guidance, and support.</p>
           </div>
           <div class="release-actions" style="margin-top:0">
-            ${guidanceStep && !showGuidance ? "<button data-resume-guidance=\"true\">Continue setup</button>" : ""}
+            ${showContinueSetup ? "<button data-resume-setup=\"true\">Continue setup</button>" : ""}
             <button class="refresh" title="Refresh" aria-label="Refresh local status">↻</button>
           </div>
         </header>
@@ -279,9 +333,8 @@ class EzaiotPanel extends HTMLElement {
           </section>
         </div>
         ${showGuidance ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Guided setup"><div class="dialog setup-dialog"><p class="setup-step">${guidanceStep.label}</p><h2>${this._escape(guidanceStep.title)}</h2><p>${this._escape(guidanceStep.message)}</p>${guidanceStep.yaml ? `<pre>${this._escape(guidanceStep.yaml)}</pre>` : ""}<p class="muted" style="margin-top:12px">${this._escape(guidanceStep.detail)}</p><div class="release-actions"><button data-dismiss-guidance="true">Later</button></div></div></div>` : ""}
-        ${showDirectoryDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Create managed Quirk directory"><div class="dialog"><h2>Create the managed Quirk directory</h2><p>ezAIoT needs an empty directory at <code>/config/zha_quirks/ezaiot/</code> before it can install a managed Quirk. Existing directories and files are never changed.</p><p class="muted" style="margin-top:12px">Creating it does not modify your ZHA configuration.</p><div class="release-actions">${isAdmin ? `<button class="primary" data-create-directory="true" ${this._directoryAction ? "disabled" : ""}>Create directory</button>` : "<button disabled>Administrator required</button>"}<button data-dismiss-directory="true" ${this._directoryAction ? "disabled" : ""}>Later</button></div></div></div>` : ""}
-        ${showYamlDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Configure ZHA Quirk path"><div class="dialog setup-dialog"><h2>Configure the ZHA Quirk path</h2><p>Add this to your Home Assistant configuration, then save it. ezAIoT never changes this file for you.</p><pre>${this._escape("zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/")}</pre><p class="muted">Restart Home Assistant after saving. Use Recheck after you have updated the configuration.</p><div class="release-actions"><button data-copy-yaml="true">Copy configuration</button><button class="primary" data-recheck-prerequisites="true">Recheck</button><button data-dismiss-yaml="true">Later</button></div></div></div>` : ""}
-        ${onboarding?.show_completion && !showPrerequisiteDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Setup complete"><div class="dialog"><h2>Setup complete</h2><p>The managed Quirk is active for a supported ZHA device.</p><p class="muted" style="margin-top:12px">Use Download ZHA diagnostics or Technical support if you need help. The review page is not available yet.</p><div class="release-actions"><button class="primary" data-dismiss-completion="true">Continue</button><button disabled>Review page coming soon</button></div></div></div>` : ""}
+        ${showSetupDialog ? this._renderSetupDialog(prerequisites, guidanceStep, isAdmin) : ""}
+        ${onboarding?.show_completion && !showSetupDialog ? `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Setup complete"><div class="dialog"><h2>Setup complete</h2><p>The managed Quirk is active for a supported ZHA device.</p><p class="muted" style="margin-top:12px">Use Download ZHA diagnostics or Technical support if you need help. The review page is not available yet.</p><div class="release-actions"><button class="primary" data-dismiss-completion="true">Continue</button><button disabled>Review page coming soon</button></div></div></div>` : ""}
         ${this._error ? `<p class="error">${this._error}</p>` : ""}
       </main>
     `;
@@ -293,6 +346,10 @@ class EzaiotPanel extends HTMLElement {
     this.shadowRoot.querySelector("[data-resume-guidance]")?.addEventListener(
       "click",
       () => this._resumeGuidance(),
+    );
+    this.shadowRoot.querySelector("[data-resume-setup]")?.addEventListener(
+      "click",
+      () => this._resumeSetup(),
     );
     this.shadowRoot.querySelectorAll("[data-release-action]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -319,12 +376,17 @@ class EzaiotPanel extends HTMLElement {
       "click",
       () => this._createManagedDirectory(),
     );
-    this.shadowRoot.querySelector("[data-dismiss-directory]")?.addEventListener(
+    this.shadowRoot.querySelector("[data-dismiss-setup]")?.addEventListener(
       "click",
-      () => {
-        this._directoryPromptDismissed = true;
-        this._render();
-      },
+      () => this._dismissSetup(),
+    );
+    this.shadowRoot.querySelector("[data-setup-previous]")?.addEventListener(
+      "click",
+      () => this._previousSetupStep(),
+    );
+    this.shadowRoot.querySelector("[data-setup-next]")?.addEventListener(
+      "click",
+      () => this._nextSetupStep(),
     );
     this.shadowRoot.querySelector("[data-copy-yaml]")?.addEventListener(
       "click",
@@ -333,13 +395,6 @@ class EzaiotPanel extends HTMLElement {
     this.shadowRoot.querySelector("[data-recheck-prerequisites]")?.addEventListener(
       "click",
       () => this._loadStatus(true),
-    );
-    this.shadowRoot.querySelector("[data-dismiss-yaml]")?.addEventListener(
-      "click",
-      () => {
-        this._yamlPromptDismissed = true;
-        this._render();
-      },
     );
   }
 }
