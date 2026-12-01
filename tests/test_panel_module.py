@@ -52,6 +52,10 @@ def test_panel_renders_unsigned_test_release_controls() -> None:
     assert "Download ZHA diagnostics" in source
     assert "Setup complete" in source
     assert "ezaiot/dismiss_completion" in source
+    assert 'class="setup-actions"' in source
+    assert 'class="setup-navigation"' in source
+    assert 'navigation(0, "Next")' in source
+    assert 'navigation(2, "Finish")' in source
     assert 'customElements.define("ezaiot-panel", EzaiotPanel)' in source
 
 
@@ -86,6 +90,60 @@ def test_resume_setup_restarts_at_the_first_incomplete_prerequisite() -> None:
       if (panel._setupStep !== null || !panel._setupDismissed) {{
         throw new Error("expected Finish to close the setup guide");
       }}
+    """
+
+    subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+
+def test_setup_dismissal_survives_a_new_panel_instance() -> None:
+    """Later must not reopen the setup modal after the panel reloads."""
+    script = f"""
+      globalThis.HTMLElement = class {{}};
+      globalThis.customElements = {{ define() {{}} }};
+      const values = new Map();
+      globalThis.window = {{
+        localStorage: {{
+          getItem: (key) => values.get(key) ?? null,
+          setItem: (key, value) => values.set(key, value),
+          removeItem: (key) => values.delete(key),
+        }},
+      }};
+      const source = {PANEL_MODULE.read_text(encoding="utf-8")!r}
+        + "\\nglobalThis.PanelUnderTest = EzaiotPanel;";
+      eval(source);
+      (async () => {{
+        const status = {{
+          quirk_prerequisites: {{ directory: "missing", yaml: "mismatch" }},
+        }};
+        const hass = {{
+          user: {{ id: "user-1" }},
+          callWS: async () => status,
+        }};
+        const first = new globalThis.PanelUnderTest();
+        first._hass = hass;
+        await first._loadStatus();
+        if (first._setupStep !== 0) {{
+          throw new Error("initial setup was not shown");
+        }}
+        first._dismissSetup();
+
+        const reloaded = new globalThis.PanelUnderTest();
+        reloaded._hass = hass;
+        await reloaded._loadStatus();
+        if (reloaded._setupDismissed !== true || reloaded._setupStep !== undefined) {{
+          throw new Error("dismissal was not restored during status load");
+        }}
+        reloaded._resumeSetup();
+        if (reloaded._setupStep !== 0) {{
+          throw new Error("resume did not start at directory");
+        }}
+        if (values.size !== 0) {{
+          throw new Error("resume did not clear dismissal");
+        }}
+      }})().catch((error) => {{
+        console.error(error);
+        process.exitCode = 1;
+      }});
     """
 
     subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
