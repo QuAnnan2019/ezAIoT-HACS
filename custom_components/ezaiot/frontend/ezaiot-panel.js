@@ -18,8 +18,11 @@ class EzaiotPanel extends HTMLElement {
     this._render();
     try {
       this._status = await this._hass.callWS({ type: "ezaiot/status" });
-      if (this._setupStep === undefined && !this._setupDismissed) {
-        this._setupStep = this._firstIncompleteSetupStep();
+      if (this._setupStep === undefined) {
+        this._restoreSetupDismissal();
+        if (!this._setupDismissed) {
+          this._setupStep = this._firstIncompleteSetupStep();
+        }
       }
       this._error = null;
     } catch (error) {
@@ -168,14 +171,47 @@ class EzaiotPanel extends HTMLElement {
     return 2;
   }
 
+  _setupDismissalStorageKey() {
+    const userId = this._hass?.user?.id;
+    return userId ? `ezaiot.setup-dismissed.v1.${userId}` : null;
+  }
+
+  _restoreSetupDismissal() {
+    const key = this._setupDismissalStorageKey();
+    if (!key) return;
+
+    try {
+      this._setupDismissed = window.localStorage.getItem(key) === "true";
+    } catch (_) {
+      // Browser privacy settings must not block the local panel.
+    }
+  }
+
+  _storeSetupDismissal(dismissed) {
+    const key = this._setupDismissalStorageKey();
+    if (!key) return;
+
+    try {
+      if (dismissed) {
+        window.localStorage.setItem(key, "true");
+      } else {
+        window.localStorage.removeItem(key);
+      }
+    } catch (_) {
+      // Browser privacy settings must not block the local panel.
+    }
+  }
+
   _resumeSetup() {
     this._setupDismissed = false;
+    this._storeSetupDismissal(false);
     this._setupStep = this._firstIncompleteSetupStep();
     this._render();
   }
 
   _dismissSetup() {
     this._setupDismissed = true;
+    this._storeSetupDismissal(true);
     this._setupStep = null;
     this._render();
   }
@@ -196,25 +232,27 @@ class EzaiotPanel extends HTMLElement {
   }
 
   _renderSetupDialog(prerequisites, guidanceStep, isAdmin) {
-    const navigation = (previousDisabled = false, nextLabel = "Next") => `
-      <div class="release-actions">
-        <button data-setup-previous="true" ${previousDisabled ? "disabled" : ""}>Previous</button>
-        <button class="primary" data-setup-next="true">${nextLabel}</button>
-        <button data-dismiss-setup="true">Later</button>
+    const navigation = (step, nextLabel) => `
+      <div class="setup-navigation">
+        ${step > 0 ? '<button data-setup-previous="true">Previous</button>' : ""}
+        <div class="setup-navigation__end">
+          <button class="primary" data-setup-next="true">${nextLabel}</button>
+          <button data-dismiss-setup="true">Later</button>
+        </div>
       </div>`;
 
     if (this._setupStep === 0) {
-      return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Create managed Quirk directory"><div class="dialog setup-dialog"><p class="setup-step">Step 1 of 3</p><h2>Create the managed Quirk directory</h2><p>ezAIoT needs an empty directory at <code>/config/zha_quirks/ezaiot/</code> before it can install a managed Quirk. Existing directories and files are never changed.</p><p class="muted" style="margin-top:12px">Creating it does not modify your ZHA configuration.</p><div class="release-actions">${isAdmin ? `<button class="primary" data-create-directory="true" ${this._directoryAction ? "disabled" : ""}>Create directory</button>` : "<button disabled>Administrator required</button>"}</div>${navigation(true)}</div></div>`;
+      return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Create managed Quirk directory"><div class="dialog setup-dialog"><p class="setup-step">Step 1 of 3</p><h2>Create the managed Quirk directory</h2><p>ezAIoT needs an empty directory at <code>/config/zha_quirks/ezaiot/</code> before it can install a managed Quirk. Existing directories and files are never changed.</p><p class="muted" style="margin-top:12px">Creating it does not modify your ZHA configuration.</p><div class="setup-actions">${isAdmin ? `<button class="primary" data-create-directory="true" ${this._directoryAction ? "disabled" : ""}>Create directory</button>` : "<button disabled>Administrator required</button>"}</div>${navigation(0, "Next")}</div></div>`;
     }
 
     if (this._setupStep === 1) {
-      return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Configure ZHA Quirk path"><div class="dialog setup-dialog"><p class="setup-step">Step 2 of 3</p><h2>Configure the ZHA Quirk path</h2><p>Add this to configuration.yaml, then save it. ezAIoT never changes this file for you.</p><pre>${this._escape("zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/")}</pre><p class="muted">Restart Home Assistant after saving. Use Recheck after you have updated the configuration.</p><div class="release-actions"><button data-copy-yaml="true">Copy configuration</button><button data-recheck-prerequisites="true">Recheck</button></div>${navigation()}</div></div>`;
+      return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Configure ZHA Quirk path"><div class="dialog setup-dialog"><p class="setup-step">Step 2 of 3</p><h2>Configure the ZHA Quirk path</h2><p>Add this to configuration.yaml, then save it. ezAIoT never changes this file for you.</p><pre>${this._escape("zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/")}</pre><p class="muted">Restart Home Assistant after saving. Use Recheck after you have updated the configuration.</p><div class="setup-actions"><button data-copy-yaml="true">Copy configuration</button><button data-recheck-prerequisites="true">Recheck</button></div>${navigation(1, "Next")}</div></div>`;
     }
 
     const title = guidanceStep?.title || "Check and install the approved Quirk";
     const message = guidanceStep?.message || "Check the approved Release, then install it after the directory and ZHA path are ready.";
     const detail = guidanceStep?.detail || "Home Assistant must be restarted after installation so ZHA can load the Quirk.";
-    return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Install approved Quirk"><div class="dialog setup-dialog"><p class="setup-step">Step 3 of 3</p><h2>${this._escape(title)}</h2><p>${this._escape(message)}</p><p class="muted" style="margin-top:12px">${this._escape(detail)}</p>${navigation(false, "Finish")}</div></div>`;
+    return `<div class="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Install approved Quirk"><div class="dialog setup-dialog"><p class="setup-step">Step 3 of 3</p><h2>${this._escape(title)}</h2><p>${this._escape(message)}</p><p class="muted" style="margin-top:12px">${this._escape(detail)}</p>${navigation(2, "Finish")}</div></div>`;
   }
 
   _render() {
@@ -269,9 +307,9 @@ class EzaiotPanel extends HTMLElement {
         .warning { color: var(--warning-color, #b26a00); }
         .test-mode { color: var(--error-color); font-weight: 600; margin-bottom: 8px; }
         .release-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-        .release-actions button { border: 1px solid var(--primary-color); border-radius: 4px; background: transparent; color: var(--primary-color); min-height: 36px; padding: 0 14px; cursor: pointer; }
-        .release-actions button.primary { background: var(--primary-color); color: var(--text-primary-color, white); }
-        .release-actions button:disabled { cursor: default; opacity: 0.5; }
+        .release-actions button, .setup-actions button, .setup-navigation button { border: 1px solid var(--primary-color); border-radius: 4px; background: transparent; color: var(--primary-color); min-height: 36px; padding: 0 14px; cursor: pointer; }
+        .release-actions button.primary, .setup-actions button.primary, .setup-navigation button.primary { background: var(--primary-color); color: var(--text-primary-color, white); }
+        .release-actions button:disabled, .setup-actions button:disabled, .setup-navigation button:disabled { cursor: default; opacity: 0.5; }
         ul { list-style: none; margin: 0; padding: 0; }
         li { border-top: 1px solid var(--divider-color); display: flex; flex-direction: column; gap: 5px; padding: 14px 0; }
         li:first-child { border-top: 0; padding-top: 0; }
@@ -282,6 +320,10 @@ class EzaiotPanel extends HTMLElement {
         .dialog { background: var(--card-background-color, var(--primary-background-color)); border-radius: 8px; max-width: 520px; padding: 24px; width: 100%; }
         .setup-step { color: var(--secondary-text-color); font-size: 14px; margin-bottom: 8px; }
         .setup-dialog pre { background: var(--secondary-background-color); border: 1px solid var(--divider-color); margin: 18px 0; overflow-x: auto; padding: 12px; white-space: pre; }
+        .setup-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+        .setup-navigation { align-items: center; display: flex; justify-content: space-between; margin-top: 20px; }
+        .setup-navigation__end { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+        @media (max-width: 420px) { .setup-navigation { align-items: stretch; flex-direction: column; gap: 8px; } .setup-navigation__end { justify-content: stretch; } }
       </style>
       <main>
         <header>
