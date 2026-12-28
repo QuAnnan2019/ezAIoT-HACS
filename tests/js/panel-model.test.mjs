@@ -7,22 +7,26 @@ import {
   EXPECTED_QUIRK_PATH,
   POLL_INTERVAL_MS,
   RECHECK_COMMAND,
+  RESTART_COMMAND,
   STATUS_COMMAND,
   SUPPORT_EMAIL_FALLBACK,
   YAML_SNIPPET,
   activeStepIndex,
   buildAmazonUrl,
   buildSupportMailto,
+  buildZhaDeviceUrl,
   detailKind,
   errorMessage,
   escapeHtml,
   formatDeviceMeta,
   formatEntityCount,
   isPollableState,
+  normalizeDeviceId,
   normalizePayload,
   normalizeState,
   normalizeSupportEmail,
   releaseErrorMessage,
+  restartErrorMessage,
 } from "../../custom_components/ezaiot/frontend/panel-model.js";
 
 function validPayload(overrides = {}) {
@@ -57,6 +61,11 @@ function validPayload(overrides = {}) {
       support_email: "support@ezaiot.com",
       amazon_url: null,
     },
+    restart: {
+      requested: false,
+      requested_at: null,
+      last_restart_at: null,
+    },
     ...overrides,
   };
 }
@@ -64,6 +73,7 @@ function validPayload(overrides = {}) {
 test("constants match the backend contract", () => {
   assert.equal(STATUS_COMMAND, "ezaiot/status");
   assert.equal(RECHECK_COMMAND, "ezaiot/recheck");
+  assert.equal(RESTART_COMMAND, "ezaiot/restart");
   assert.equal(
     YAML_SNIPPET,
     ["zha:", "  custom_quirks_path: /config/zha_quirks/ezaiot/"].join("\n"),
@@ -99,7 +109,7 @@ test("normalizePayload rejects invalid payloads", () => {
   assert.equal(normalizePayload({ state: "unknown" }), null);
 });
 
-test("normalizePayload sanitizes fields and drops device identifiers", () => {
+test("normalizePayload sanitizes fields and validates device ids", () => {
   const payload = validPayload({
     devices: [
       {
@@ -108,6 +118,14 @@ test("normalizePayload sanitizes fields and drops device identifiers", () => {
         manufacturer: "Rti-Tek",
         model: "STHZB",
         entity_count: 3,
+        status: "ready",
+      },
+      {
+        device_id: "../../bad id",
+        name: "Bad id",
+        manufacturer: "Rti-Tek",
+        model: "STHZB",
+        entity_count: 1,
         status: "ready",
       },
       null,
@@ -121,11 +139,13 @@ test("normalizePayload sanitizes fields and drops device identifiers", () => {
 
   const normalized = normalizePayload(payload);
   assert.equal(normalized.state, "step2");
-  assert.equal(normalized.devices.length, 2);
+  assert.equal(normalized.devices.length, 3);
   assert.equal(normalized.devices[0].name, "<b>Valve</b>");
-  assert.equal("device_id" in normalized.devices[0], false);
+  assert.equal(normalized.devices[0].device_id, "secret-device-id");
   assert.equal(normalized.devices[0].status, "ready");
-  assert.deepEqual(normalized.devices[1], {
+  assert.equal(normalized.devices[1].device_id, null);
+  assert.deepEqual(normalized.devices[2], {
+    device_id: null,
     name: "ezAIoT device",
     manufacturer: "",
     model: "",
@@ -140,6 +160,72 @@ test("normalizePayload sanitizes fields and drops device identifiers", () => {
   assert.equal(normalized.quirks.source_status, "error");
   assert.equal(normalized.links.support_email, SUPPORT_EMAIL_FALLBACK);
   assert.equal(normalized.links.amazon_url, null);
+  assert.deepEqual(normalized.restart, {
+    requested: false,
+    requested_at: null,
+    last_restart_at: null,
+  });
+});
+
+test("normalizePayload sanitizes restart state", () => {
+  const normalized = normalizePayload(
+    validPayload({
+      restart: {
+        requested: true,
+        requested_at: " 2026-12-28T04:00:00+00:00 ",
+        last_restart_at: "x".repeat(65),
+      },
+    }),
+  );
+  assert.deepEqual(normalized.restart, {
+    requested: true,
+    requested_at: "2026-12-28T04:00:00+00:00",
+    last_restart_at: null,
+  });
+  assert.deepEqual(normalizePayload(validPayload({ restart: "bad" })).restart, {
+    requested: false,
+    requested_at: null,
+    last_restart_at: null,
+  });
+});
+
+test("restartErrorMessage covers documented failure codes", () => {
+  for (const code of [
+    "restart_unavailable",
+    "restart_state_unavailable",
+    "restart_failed",
+    "unauthorized",
+  ]) {
+    const message = restartErrorMessage(code);
+    assert.equal(typeof message, "string");
+    assert.ok(message.length > 10);
+  }
+  assert.equal(restartErrorMessage("toString"), restartErrorMessage("unknown"));
+  assert.equal(restartErrorMessage(undefined), restartErrorMessage("unknown"));
+});
+
+test("device ids and ZHA deep links are strictly validated", () => {
+  assert.equal(normalizeDeviceId(" abc-123_X "), "abc-123_X");
+  for (const bad of [
+    null,
+    undefined,
+    123,
+    "",
+    "../abc",
+    "abc/def",
+    "abc def",
+    "<script>",
+    "x".repeat(65),
+  ]) {
+    assert.equal(normalizeDeviceId(bad), null);
+  }
+  assert.equal(
+    buildZhaDeviceUrl("abc-123_X"),
+    "/config/devices/device/abc-123_X",
+  );
+  for (const bad of ["../abc", "abc/def", "javascript:alert(1)", null]) {
+    assert.equal(buildZhaDeviceUrl(bad), null);
+  }
 });
 
 test("errorMessage covers all documented codes and rejects prototypes", () => {
@@ -253,7 +339,7 @@ test("polling only runs while a device-independent state may change", () => {
   assert.equal(isPollableState("scenario_a"), true);
   assert.equal(isPollableState("step2"), true);
   assert.equal(isPollableState("error"), true);
-  assert.equal(isPollableState("step3"), false);
+  assert.equal(isPollableState("step3"), true);
   assert.equal(isPollableState("step4"), false);
   assert.equal(isPollableState("unknown"), false);
 });

@@ -2,11 +2,13 @@
 
 export const STATUS_COMMAND = "ezaiot/status";
 export const RECHECK_COMMAND = "ezaiot/recheck";
+export const RESTART_COMMAND = "ezaiot/restart";
 export const YAML_SNIPPET =
   "zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/";
 export const EXPECTED_QUIRK_PATH = "/config/zha_quirks/ezaiot/";
 export const SUPPORT_EMAIL_FALLBACK = "support@ezaiot.com";
 export const AMAZON_PLACEHOLDER_URL = "https://www.amazon.com/s?k=ezAIoT";
+export const ZHA_DEVICE_URL_PREFIX = "/config/devices/device/";
 export const POLL_INTERVAL_MS = 3000;
 
 export const AMAZON_UTM = Object.freeze({
@@ -22,7 +24,7 @@ const PANEL_STATES = new Set([
   "step4",
   "error",
 ]);
-const POLLABLE_STATES = new Set(["scenario_a", "step2", "error"]);
+const POLLABLE_STATES = new Set(["scenario_a", "step2", "step3", "error"]);
 const STEP_KEYS = [
   "release_quirks",
   "configure_yaml",
@@ -43,6 +45,8 @@ const DIRECTORY_STATES = new Set([
   "unavailable",
 ]);
 const SOURCE_STATES = new Set(["not_configured", "ok", "error"]);
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_TIMESTAMP_LENGTH = 64;
 
 const ERROR_MESSAGES = Object.freeze({
   managed_directory_missing:
@@ -61,6 +65,18 @@ const ERROR_MESSAGES = Object.freeze({
   quirk_not_installed:
     "No installed Quirk package was found. Recheck to try again.",
   unknown: "The Quirk setup is not ready yet. Recheck to try again.",
+});
+
+const RESTART_ERROR_MESSAGES = Object.freeze({
+  restart_unavailable:
+    "Restart is not available right now. Reload the page and try again.",
+  restart_state_unavailable:
+    "Could not save the restart request. Try again.",
+  restart_failed:
+    "Home Assistant could not restart. Check the configuration and try " +
+    "again.",
+  unauthorized: "Only administrators can restart Home Assistant.",
+  unknown: "Unable to restart Home Assistant. Try again.",
 });
 
 export function escapeHtml(value) {
@@ -90,6 +106,43 @@ export function errorMessage(code) {
     return ERROR_MESSAGES[code];
   }
   return ERROR_MESSAGES.unknown;
+}
+
+export function restartErrorMessage(code) {
+  if (
+    typeof code === "string" &&
+    Object.hasOwn(RESTART_ERROR_MESSAGES, code)
+  ) {
+    return RESTART_ERROR_MESSAGES[code];
+  }
+  return RESTART_ERROR_MESSAGES.unknown;
+}
+
+export function normalizeDeviceId(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return DEVICE_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+export function buildZhaDeviceUrl(deviceId) {
+  const normalized = normalizeDeviceId(deviceId);
+  if (!normalized) {
+    return null;
+  }
+  return ZHA_DEVICE_URL_PREFIX + encodeURIComponent(normalized);
+}
+
+function normalizeTimestamp(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_TIMESTAMP_LENGTH) {
+    return null;
+  }
+  return trimmed;
 }
 
 export function normalizeSupportEmail(value) {
@@ -186,6 +239,7 @@ export function normalizePayload(payload) {
         device && typeof device === "object" && !Array.isArray(device),
     )
     .map((device) => ({
+      device_id: normalizeDeviceId(device.device_id),
       name:
         typeof device.name === "string" && device.name.trim()
           ? device.name
@@ -199,6 +253,17 @@ export function normalizePayload(payload) {
           : 0,
       status: device.status === "ready" ? "ready" : "pending",
     }));
+
+  const rawRestart =
+    payload.restart && typeof payload.restart === "object" &&
+    !Array.isArray(payload.restart)
+      ? payload.restart
+      : {};
+  const restart = {
+    requested: rawRestart.requested === true,
+    requested_at: normalizeTimestamp(rawRestart.requested_at),
+    last_restart_at: normalizeTimestamp(rawRestart.last_restart_at),
+  };
 
   const rawLinks =
     payload.links && typeof payload.links === "object" &&
@@ -218,6 +283,7 @@ export function normalizePayload(payload) {
     yaml,
     quirks,
     devices,
+    restart,
     links: {
       support_email: normalizeSupportEmail(rawLinks.support_email),
       amazon_url:
