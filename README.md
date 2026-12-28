@@ -1,5 +1,60 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# ezAIoT Home Assistant Integration (HACS App)
 
-# HA
+ezAIoT is a Home Assistant custom integration distributed through HACS. It
+will guide users through releasing ezAIoT ZHA Quirks, configuring
+`configuration.yaml`, restarting Home Assistant and reconfiguring devices
+from a sidebar panel, with independent Quirk updates and a support entry.
 
-Created in [T3 Code](https://t3.codes).
+> **Status: early development (M0).** The repository currently contains the
+> integration skeleton only: config flow, sidebar placeholder panel and a
+> read-only status WebSocket command. The setup guide, YAML checks, Quirk
+> release channel and diagnostics are not implemented yet. Do not use this
+> in production.
+
+## Requirements
+
+- Home Assistant 2026.11 or newer
+- Python 3.14 for development
+- Node.js (only to syntax-check the panel JavaScript)
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `custom_components/ezaiot/` | Integration code, WebSocket API, frontend panel and translations |
+| `tests/` | Pytest tests that do not need a running Home Assistant |
+| `docs/PRD.md` | Approved product requirements (v1.1) |
+| `hacs.json` | HACS repository metadata |
+| `.github/workflows/ci.yml` | Continuous integration checks |
+
+## Local development
+
+Create a Python 3.14 virtual environment and install the test tools:
+
+```bash
+python3.14 -m venv .venv
+.venv/bin/python -m pip install --requirement requirements_test.txt
+```
+
+On Windows use `.venv\Scripts\python.exe` instead of
+`.venv/bin/python`.
+
+Run the checks:
+
+```bash
+.venv/bin/python -m ruff check custom_components tests
+.venv/bin/python -m pytest
+node --check custom_components/ezaiot/frontend/ezaiot-panel.js
+```
+
+## Local installation for testing
+
+HACS distribution is not available yet. To try the skeleton locally, copy
+`custom_components/ezaiot` to `<config>/custom_components/ezaiot`, restart
+Home Assistant, add the **ezAIoT** integration under **Settings > Devices &
+services**, then open **ezAIoT** in the sidebar.
+
+## Documentation
+
+- [Product requirements](docs/PRD.md)
+- [Development guide](AGENTS.md)

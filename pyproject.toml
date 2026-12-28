@@ -1,0 +1,18 @@
+[project]
+name = "ezaiot-hacs"
+version = "0.1.0"
+description = "ezAIoT Home Assistant custom integration and sidebar app"
+requires-python = ">=3.14"
+dependencies = []
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
