@@ -16,6 +16,7 @@ def test_panel_imports_model_and_registers_element() -> None:
     assert 'from "./panel-model.js"' in PANEL_JS
     assert "ezaiot/status" in MODEL_JS
     assert "ezaiot/recheck" in MODEL_JS
+    assert "ezaiot/restart" in MODEL_JS
 
 
 def test_yaml_snippet_matches_prd() -> None:
@@ -90,8 +91,38 @@ def test_auto_polling_lifecycle_is_wired() -> None:
     assert "isPollableState" in PANEL_JS
 
 
-def test_device_section_has_no_action_buttons_in_m1() -> None:
-    """Device cards remain read-only until step 4 lands in M2."""
+def test_device_actions_are_gated_to_step4_ready_devices() -> None:
+    """Reconfigure actions only appear for ready devices in step 4."""
     start = PANEL_JS.index("  _devicesHtml(status) {")
-    end = PANEL_JS.index("  _tutorialHtml() {", start)
-    assert "<button" not in PANEL_JS[start:end]
+    end = PANEL_JS.index("  _deviceViewHtml(status) {", start)
+    section = PANEL_JS[start:end]
+    assert 'status.state === "step4"' in section
+    assert 'device.status === "ready"' in section
+    assert 'data-action="open-device"' in section
+    assert "device_id" in section
+    assert 'data-action="restart"' not in section
+
+
+def test_m2_restart_and_device_page_contracts_present() -> None:
+    """M2 copy, deep links, and admin gating stay wired in the panel."""
+    for text in (
+        "Restart Home Assistant",
+        "Only Home Assistant Core will restart",
+        "Go to devices",
+        "Reconfigure →",
+        "Reconfigure device",
+        "This does not delete devices, entities, or automations.",
+        'data-action="restart"',
+        'data-action="go-to-devices"',
+        'data-action="open-device"',
+        'data-action="back-home"',
+        'data-role="zha-link"',
+        "location-changed",
+        "is_admin === true",
+    ):
+        assert text in PANEL_JS
+    assert '"/config/devices/device/"' in MODEL_JS
+    assert "restart_unavailable" in MODEL_JS
+    assert "restart_state_unavailable" in MODEL_JS
+    assert "restart_failed" in MODEL_JS
+    assert "scrollIntoView" in PANEL_JS

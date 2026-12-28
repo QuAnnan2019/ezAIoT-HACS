@@ -1,18 +1,22 @@
 import {
   POLL_INTERVAL_MS,
   RECHECK_COMMAND,
+  RESTART_COMMAND,
   STATUS_COMMAND,
   YAML_SNIPPET,
   activeStepIndex,
   buildAmazonUrl,
   buildSupportMailto,
+  buildZhaDeviceUrl,
   detailKind,
   errorMessage,
   escapeHtml,
+  formatEntityCount,
   formatDeviceMeta,
   isPollableState,
   normalizePayload,
   releaseErrorMessage,
+  restartErrorMessage,
 } from "./panel-model.js";
 
 const STRINGS = Object.freeze({
@@ -76,8 +80,9 @@ const STRINGS = Object.freeze({
         "the Quirk files.",
     },
     step4: {
-      title: "Quirk loaded. Reconfigure your devices",
-      subtitle: "Use the compatible device list below to continue.",
+      title: "Restart complete. You can reconfigure your devices now.",
+      subtitle:
+        "Click Reconfigure in the compatible device list below.",
     },
   },
   yamlCard: {
@@ -115,13 +120,30 @@ const STRINGS = Object.freeze({
       "Restart Home Assistant after saving configuration.yaml. After the " +
       "restart, the guide checks whether the Quirk is loaded for your " +
       "devices.",
-    note: "One-click restart is coming in a future update.",
+    onlyCoreNote:
+      "Only Home Assistant Core will restart. The host will not reboot.",
+    restart: "Restart Home Assistant",
+    restarting: "Restarting Home Assistant...",
+    adminOnly:
+      "Only administrators can restart Home Assistant. Ask an " +
+      "administrator to continue.",
+    requested:
+      "A restart has been requested. Waiting for Home Assistant to come " +
+      "back.",
+    statusInProgress: "Restarting Home Assistant...",
   },
   step4: {
-    title: "Quirk loaded",
+    title: "Restart complete. You can reconfigure your devices now.",
     body:
-      "The restart is complete and the Quirk is loaded. Device " +
-      "reconfiguration will be available in a future update.",
+      "Click Reconfigure in the compatible device list below to open a " +
+      "device. Then continue on the ZHA device page.",
+    goToDevices: "Go to devices",
+  },
+  restartWaiting: {
+    title: "Restarting Home Assistant",
+    body:
+      "Waiting for Home Assistant to come back. Keep this page open; the " +
+      "guide will continue automatically once the connection returns.",
   },
   devices: {
     heading: "Compatible devices",
@@ -139,6 +161,31 @@ const STRINGS = Object.freeze({
     noDeviceTitle: "No device yet?",
     noDeviceBody: "View ezAIoT-compatible products on Amazon.",
     amazonLink: "View compatible products on Amazon ↗",
+    reconfigure: "Reconfigure →",
+  },
+  devicePage: {
+    back: "← Back",
+    eyebrow: "Device",
+    detailsHeading: "Device details",
+    manufacturer: "Manufacturer",
+    model: "Model",
+    entities: "Entities",
+    status: "Status",
+    reconfigure: "Reconfigure device",
+    instructions:
+      "This opens the ZHA device page. Choose Reconfigure device there " +
+      "to refresh the device.",
+    deepLinkNote: "Opens the Home Assistant ZHA device page.",
+    note: "This does not delete devices, entities, or automations.",
+    invalidLink:
+      "This device cannot be opened in ZHA right now. Go back and " +
+      "recheck the status.",
+    missingTitle: "Device not found",
+    missingBody:
+      "This device is no longer in the compatible device list. Go back " +
+      "and recheck the status.",
+    statusReady: "Ready",
+    statusPending: "Pending configuration",
   },
   tutorial: {
     title: "How to edit configuration.yaml",
@@ -289,6 +336,13 @@ const STYLES = `
     outline: 2px solid var(--primary-color, #03a9f4);
     outline-offset: 2px;
   }
+  .devices {
+    scroll-margin-top: 16px;
+  }
+  .devices:focus-visible {
+    outline: 2px solid var(--primary-color, #03a9f4);
+    outline-offset: 2px;
+  }
   .section-title,
   .devices h2 {
     font-size: 16px;
@@ -430,6 +484,18 @@ const STYLES = `
     cursor: default;
     opacity: 0.55;
   }
+  a.btn {
+    align-items: center;
+    display: inline-flex;
+    justify-content: center;
+    text-decoration: none;
+  }
+  .detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+  }
   .snippet-block {
     margin-top: 4px;
   }
@@ -513,6 +579,10 @@ const STYLES = `
     border-color: var(--success-color, #2e7d32);
     color: var(--success-color, #2e7d32);
   }
+  .notice--error {
+    border-color: var(--error-color, #c62828);
+    color: var(--error-color, #c62828);
+  }
   .section-head {
     align-items: baseline;
     display: flex;
@@ -584,6 +654,32 @@ const STYLES = `
     justify-content: space-between;
     padding: 14px 16px;
   }
+  button.device-card {
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color);
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+    width: 100%;
+  }
+  button.device-card:hover {
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .device-card--ready {
+    background: var(--secondary-background-color);
+    border-color: var(--primary-color, #03a9f4);
+    color: var(--primary-text-color);
+  }
+  .reconfigure-row {
+    background: var(--primary-color, #03a9f4);
+    border-radius: 8px;
+    color: var(--text-primary-color, #fff);
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 8px 12px;
+    text-align: center;
+    width: 100%;
+  }
   .device-main {
     display: flex;
     flex-direction: column;
@@ -614,6 +710,64 @@ const STYLES = `
   .badge--ready {
     background: var(--success-color, #2e7d32);
     color: #fff;
+  }
+  .back-row {
+    margin-bottom: 12px;
+  }
+  .device-page {
+    background: var(--card-background-color, #fff);
+    border: 1px solid var(--divider-color);
+    border-radius: 12px;
+    padding: 22px;
+  }
+  .device-page-head {
+    align-items: flex-start;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .device-page-title {
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.3;
+    margin-top: 4px;
+    word-break: break-word;
+  }
+  .device-page-title:focus-visible {
+    outline: 2px solid var(--primary-color, #03a9f4);
+    outline-offset: 2px;
+  }
+  .device-info-grid {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    margin: 16px 0;
+  }
+  .info-item {
+    border: 1px solid var(--divider-color);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .info-label {
+    color: var(--secondary-text-color);
+    font-size: 12px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  .info-value {
+    font-size: 14px;
+    font-weight: 500;
+    margin-top: 4px;
+    word-break: break-word;
+  }
+  .device-page-actions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 16px;
   }
   .state-screen {
     margin: 48px auto;
@@ -773,6 +927,12 @@ class EzaiotPanel extends HTMLElement {
     this._connectionLost = false;
     this._tutorialOpen = false;
     this._returnFocusToTrigger = false;
+    this._view = "home";
+    this._selectedDeviceId = null;
+    this._pendingFocus = null;
+    this._restarting = false;
+    this._restartCalling = false;
+    this._restartError = null;
     this._pollTimer = null;
     this._copyFeedbackTimer = null;
     this._onVisibilityChange = () => {
@@ -866,6 +1026,10 @@ class EzaiotPanel extends HTMLElement {
     try {
       const payload = await this._hass.callWS({ type: STATUS_COMMAND });
       this._applyPayload(payload);
+      this._connectionLost = false;
+      this._restarting = false;
+      this._restartCalling = false;
+      this._restartError = null;
     } catch (error) {
       this._status = null;
       this._statusJson = null;
@@ -892,7 +1056,13 @@ class EzaiotPanel extends HTMLElement {
   }
 
   async _recheck() {
-    if (!this._hass || this._rechecking || this._loading) {
+    if (
+      !this._hass ||
+      this._rechecking ||
+      this._loading ||
+      this._restarting ||
+      this._restartCalling
+    ) {
       return;
     }
     if (this._hass.connected === false) {
@@ -903,10 +1073,12 @@ class EzaiotPanel extends HTMLElement {
     this._rechecking = true;
     this._setRecheckBusy(true);
     const previousJson = this._statusJson;
+    const hadRestartError = Boolean(this._restartError);
+    this._restartError = null;
     try {
       const payload = await this._hass.callWS({ type: RECHECK_COMMAND });
       this._applyPayload(payload);
-      if (this._statusJson !== previousJson) {
+      if (this._statusJson !== previousJson || hadRestartError) {
         this._render();
       }
     } catch (error) {
@@ -914,6 +1086,7 @@ class EzaiotPanel extends HTMLElement {
       this._statusJson = null;
       this._loadError = STRINGS.loadErrorBody;
       this._connectionLost = this._hass?.connected === false;
+      this._restartError = null;
       this._render();
     } finally {
       this._rechecking = false;
@@ -929,6 +1102,7 @@ class EzaiotPanel extends HTMLElement {
       this._loading ||
       this._rechecking ||
       this._polling ||
+      this._restartCalling ||
       this._tutorialOpen
     ) {
       return;
@@ -950,6 +1124,21 @@ class EzaiotPanel extends HTMLElement {
         return;
       }
       const nextJson = JSON.stringify(normalized);
+      if (this._restarting) {
+        const stillWaiting =
+          normalized.state === "step3" &&
+          normalized.restart.requested === true;
+        this._status = normalized;
+        this._statusJson = nextJson;
+        this._loadError = null;
+        if (stillWaiting) {
+          return;
+        }
+        this._restarting = false;
+        this._restartError = null;
+        this._render();
+        return;
+      }
       if (nextJson !== this._statusJson) {
         this._status = normalized;
         this._statusJson = nextJson;
@@ -968,7 +1157,11 @@ class EzaiotPanel extends HTMLElement {
   }
 
   _retry() {
-    if (this._hass && this._hass.connected !== false) {
+    if (
+      this._hass &&
+      this._hass.connected !== false &&
+      !this._restartCalling
+    ) {
       this._connectionLost = false;
       this._loadStatus();
     }
@@ -983,7 +1176,146 @@ class EzaiotPanel extends HTMLElement {
     this._render();
   }
 
-  _renderStateScreen(title, body) {
+  _selectedDevice() {
+    const devices = this._status?.devices ?? [];
+    if (!this._selectedDeviceId) {
+      return null;
+    }
+    return (
+      devices.find(
+        (device) => device.device_id === this._selectedDeviceId,
+      ) ?? null
+    );
+  }
+
+  _openDevice(index) {
+    const device = this._status?.devices?.[index];
+    if (!device || device.status !== "ready" || !device.device_id) {
+      return;
+    }
+    this._selectedDeviceId = device.device_id;
+    this._view = "device";
+    this._pendingFocus = "device-title";
+    this._render();
+  }
+
+  _goHome() {
+    this._view = "home";
+    this._selectedDeviceId = null;
+    this._pendingFocus = "devices";
+    this._render();
+  }
+
+  _scrollToDevices() {
+    const section = this.shadowRoot.querySelector(
+      '[data-role="devices-section"]',
+    );
+    if (!section) {
+      return;
+    }
+    if (typeof section.scrollIntoView === "function") {
+      section.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (typeof section.focus === "function") {
+      section.focus({ preventScroll: true });
+    }
+  }
+
+  _navigateToZha(link, event) {
+    if (
+      event &&
+      (event.defaultPrevented ||
+        (typeof event.button === "number" && event.button !== 0) ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey)
+    ) {
+      return;
+    }
+    if (event && typeof event.preventDefault === "function") {
+      event.preventDefault();
+    }
+    const href = link.getAttribute("href");
+    if (!href) {
+      return;
+    }
+    if (
+      typeof history !== "undefined" &&
+      typeof history.pushState === "function"
+    ) {
+      history.pushState(null, "", href);
+    }
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function" &&
+      typeof CustomEvent === "function"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("location-changed", { detail: { replace: false } }),
+      );
+    } else if (typeof window !== "undefined" && window.location) {
+      window.location.assign(href);
+    }
+  }
+
+  async _restartHomeAssistant() {
+    if (
+      !this._hass ||
+      this._restarting ||
+      this._restartCalling ||
+      this._hass.user?.is_admin !== true
+    ) {
+      return;
+    }
+    if (this._hass.connected === false) {
+      this._connectionLost = true;
+      this._render();
+      return;
+    }
+    this._restartCalling = true;
+    this._restartError = null;
+    this._render();
+    try {
+      const result = await this._hass.callWS({ type: RESTART_COMMAND });
+      this._restartCalling = false;
+      this._restarting = true;
+      if (this._status) {
+        const restart =
+          result?.restart &&
+          typeof result.restart === "object" &&
+          !Array.isArray(result.restart)
+            ? result.restart
+            : null;
+        this._status = {
+          ...this._status,
+          restart: {
+            requested: restart?.requested !== false,
+            requested_at:
+              typeof restart?.requested_at === "string"
+                ? restart.requested_at
+                : this._status.restart.requested_at,
+            last_restart_at:
+              typeof restart?.last_restart_at === "string"
+                ? restart.last_restart_at
+                : this._status.restart.last_restart_at,
+          },
+        };
+        this._statusJson = JSON.stringify(this._status);
+      }
+      this._render();
+    } catch (error) {
+      this._restartCalling = false;
+      if (this._hass?.connected === false) {
+        this._restarting = true;
+      } else {
+        this._restartError = restartErrorMessage(error?.code);
+      }
+      this._render();
+    }
+  }
+
+  _renderStateScreen(title, body, showRetry = true) {
     this.shadowRoot.innerHTML = `<style>${STYLES}</style>
       <div class="page">
         <div class="state-screen">
@@ -991,9 +1323,13 @@ class EzaiotPanel extends HTMLElement {
             <h1>${escapeHtml(STRINGS.appTitle)}</h1>
             <h2>${escapeHtml(title)}</h2>
             <p>${escapeHtml(body)}</p>
-            <button type="button" class="btn btn--primary" data-action="retry">
+            ${
+              showRetry
+                ? `<button type="button" class="btn btn--primary" data-action="retry">
               ${escapeHtml(STRINGS.retry)}
-            </button>
+            </button>`
+                : ""
+            }
           </div>
         </div>
       </div>`;
@@ -1005,12 +1341,22 @@ class EzaiotPanel extends HTMLElement {
     if (!this.shadowRoot) {
       return;
     }
-    if (this._connectionLost || (this._hass && this._hass.connected === false)) {
+    const disconnected =
+      this._connectionLost || (this._hass && this._hass.connected === false);
+    if (disconnected) {
       this._tutorialOpen = false;
-      this._renderStateScreen(
-        STRINGS.connectionLostTitle,
-        STRINGS.connectionLostBody,
-      );
+      if (this._restarting || this._status?.restart?.requested === true) {
+        this._renderStateScreen(
+          STRINGS.restartWaiting.title,
+          STRINGS.restartWaiting.body,
+          false,
+        );
+      } else {
+        this._renderStateScreen(
+          STRINGS.connectionLostTitle,
+          STRINGS.connectionLostBody,
+        );
+      }
       return;
     }
     if (!this._status) {
@@ -1035,43 +1381,47 @@ class EzaiotPanel extends HTMLElement {
     }
 
     const status = this._status;
-    const activeIndex = activeStepIndex(status);
-    const detail = detailKind(status);
-    const banner = this._bannerFor(status);
-    this.shadowRoot.innerHTML = `<style>${STYLES}</style>
-      <div class="page">
-        <header class="app-header">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true">e</span>
-            <div>
-              <h1>${escapeHtml(STRINGS.appTitle)}</h1>
-              <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
+    if (this._view === "device") {
+      this.shadowRoot.innerHTML = this._deviceViewHtml(status);
+    } else {
+      const activeIndex = activeStepIndex(status);
+      const detail = detailKind(status);
+      const banner = this._bannerFor(status);
+      this.shadowRoot.innerHTML = `<style>${STYLES}</style>
+        <div class="page">
+          <header class="app-header">
+            <div class="brand">
+              <span class="brand-mark" aria-hidden="true">e</span>
+              <div>
+                <h1>${escapeHtml(STRINGS.appTitle)}</h1>
+                <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
+              </div>
             </div>
-          </div>
-          <a class="support-link" data-role="support-link">
-            ${escapeHtml(STRINGS.emailSupport)}
-          </a>
-        </header>
-        <main>
-          <section class="banner" data-state="${escapeHtml(status.state)}" aria-live="polite">
-            <h2>${escapeHtml(banner.title)}</h2>
-            <p>${escapeHtml(banner.subtitle)}</p>
-          </section>
-          <div class="guide-grid">
-            <aside class="steps-card" aria-label="${escapeHtml(STRINGS.stepsHeading)}">
-              <h2 class="section-title">${escapeHtml(STRINGS.stepsHeading)}</h2>
-              <ol class="steps-list">${this._stepsHtml(status, activeIndex)}</ol>
-            </aside>
-            <section class="detail-card" data-detail="${escapeHtml(detail)}" aria-live="polite">
-              ${this._detailHtml(status, detail, activeIndex)}
+            <a class="support-link" data-role="support-link">
+              ${escapeHtml(STRINGS.emailSupport)}
+            </a>
+          </header>
+          <main>
+            <section class="banner" data-state="${escapeHtml(status.state)}" aria-live="polite">
+              <h2>${escapeHtml(banner.title)}</h2>
+              <p>${escapeHtml(banner.subtitle)}</p>
             </section>
-          </div>
-          <section class="devices" aria-label="${escapeHtml(STRINGS.devices.heading)}">
-            ${this._devicesHtml(status)}
-          </section>
-        </main>
-        ${this._tutorialOpen ? this._tutorialHtml() : ""}
-      </div>`;
+            <div class="guide-grid">
+              <aside class="steps-card" aria-label="${escapeHtml(STRINGS.stepsHeading)}">
+                <h2 class="section-title">${escapeHtml(STRINGS.stepsHeading)}</h2>
+                <ol class="steps-list">${this._stepsHtml(status, activeIndex)}</ol>
+              </aside>
+              <section class="detail-card" data-detail="${escapeHtml(detail)}" aria-live="polite">
+                ${this._detailHtml(status, detail, activeIndex)}
+              </section>
+            </div>
+            <section class="devices" data-role="devices-section" tabindex="-1" aria-label="${escapeHtml(STRINGS.devices.heading)}">
+              ${this._devicesHtml(status)}
+            </section>
+          </main>
+          ${this._tutorialOpen ? this._tutorialHtml() : ""}
+        </div>`;
+    }
 
     const supportLink = this.shadowRoot.querySelector(
       '[data-role="support-link"]',
@@ -1141,7 +1491,12 @@ class EzaiotPanel extends HTMLElement {
   }
 
   _recheckButtonHtml() {
-    const busy = this._rechecking || this._loading;
+    const busy =
+      this._rechecking ||
+      this._loading ||
+      this._restarting ||
+      this._restartCalling ||
+      this._status?.restart?.requested === true;
     const label = this._rechecking ? STRINGS.rechecking : STRINGS.recheck;
     return `<button type="button" class="btn btn--ghost recheck-btn" data-action="recheck"${busy ? " disabled" : ""}>
       <span data-recheck-label>${escapeHtml(label)}</span>
@@ -1165,16 +1520,54 @@ class EzaiotPanel extends HTMLElement {
       );
     }
     if (detail === "step3") {
+      const isAdmin = this._hass?.user?.is_admin === true;
+      const restartBusy =
+        this._restarting ||
+        this._restartCalling ||
+        status.restart?.requested === true;
+      const progress = restartBusy
+        ? `<p class="notice notice--info" role="status">${escapeHtml(
+            this._restarting || this._restartCalling
+              ? STRINGS.step3.restarting
+              : STRINGS.step3.requested,
+          )}</p>`
+        : "";
+      const error = this._restartError
+        ? `<p class="notice notice--error" role="alert">${escapeHtml(
+            this._restartError,
+          )}</p>`
+        : "";
+      const action = isAdmin
+        ? `<div class="detail-actions">
+            <button type="button" class="btn btn--primary" data-action="restart"${
+              restartBusy ? " disabled" : ""
+            }>
+              ${escapeHtml(
+                restartBusy ? STRINGS.step3.restarting : STRINGS.step3.restart,
+              )}
+            </button>
+          </div>`
+        : `<p class="notice notice--info">${escapeHtml(
+            STRINGS.step3.adminOnly,
+          )}</p>`;
       return (
         header(STRINGS.step3.title) +
         `<p class="detail-body">${escapeHtml(STRINGS.step3.body)}</p>
-        <p class="notice notice--info">${escapeHtml(STRINGS.step3.note)}</p>`
+        <p class="muted">${escapeHtml(STRINGS.step3.onlyCoreNote)}</p>
+        ${progress}
+        ${error}
+        ${action}`
       );
     }
     if (detail === "step4") {
       return (
         header(STRINGS.step4.title) +
-        `<p class="detail-body">${escapeHtml(STRINGS.step4.body)}</p>`
+        `<p class="detail-body">${escapeHtml(STRINGS.step4.body)}</p>
+        <div class="detail-actions">
+          <button type="button" class="btn btn--primary" data-action="go-to-devices">
+            ${escapeHtml(STRINGS.step4.goToDevices)}
+          </button>
+        </div>`
       );
     }
 
@@ -1262,22 +1655,124 @@ class EzaiotPanel extends HTMLElement {
     }
 
     const cards = status.devices
-      .map((device) => {
+      .map((device, index) => {
         const ready = device.status === "ready";
+        const actionable =
+          status.state === "step4" && ready && Boolean(device.device_id);
         const badgeClass = ready ? "badge--ready" : "badge--pending";
         const badgeLabel = ready
           ? STRINGS.devices.ready
           : STRINGS.devices.pending;
-        return `<li class="device-card">
-          <div class="device-main">
+        const content = `
+          <span class="device-main">
             <strong class="device-name">${escapeHtml(device.name)}</strong>
             <span class="device-meta">${escapeHtml(formatDeviceMeta(device))}</span>
-          </div>
+          </span>
           <span class="badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
-        </li>`;
+          ${
+            actionable
+              ? `<span class="reconfigure-row">${escapeHtml(
+                  STRINGS.devices.reconfigure,
+                )}</span>`
+              : ""
+          }`;
+        if (actionable) {
+          return `<button type="button" class="device-card device-card--ready" data-action="open-device" data-device-index="${index}">
+            ${content}
+          </button>`;
+        }
+        return `<div class="device-card">${content}</div>`;
       })
       .join("");
-    return heading + `<ul class="device-list">${cards}</ul>`;
+    return heading + `<div class="device-list">${cards}</div>`;
+  }
+
+  _deviceViewHtml(status) {
+    const device = this._selectedDevice();
+    const header = `<header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">e</span>
+        <div>
+          <h1>${escapeHtml(STRINGS.appTitle)}</h1>
+          <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
+        </div>
+      </div>
+      <a class="support-link" data-role="support-link">
+        ${escapeHtml(STRINGS.emailSupport)}
+      </a>
+    </header>`;
+
+    let content;
+    if (!device) {
+      content = `<section class="device-page" aria-live="polite">
+        <h2 class="device-page-title" data-role="device-title" tabindex="-1">
+          ${escapeHtml(STRINGS.devicePage.missingTitle)}
+        </h2>
+        <p class="detail-body">${escapeHtml(STRINGS.devicePage.missingBody)}</p>
+      </section>`;
+    } else {
+      const zhaUrl = buildZhaDeviceUrl(device.device_id);
+      const ready = device.status === "ready";
+      const statusLabel = ready
+        ? STRINGS.devicePage.statusReady
+        : STRINGS.devicePage.statusPending;
+      const badgeClass = ready ? "badge--ready" : "badge--pending";
+      const action = zhaUrl
+        ? `<div class="device-page-actions">
+            <a class="btn btn--primary" data-role="zha-link" href="${escapeHtml(zhaUrl)}">
+              ${escapeHtml(STRINGS.devicePage.reconfigure)}
+            </a>
+            <span class="muted">${escapeHtml(STRINGS.devicePage.deepLinkNote)}</span>
+          </div>`
+        : `<p class="notice notice--warning">${escapeHtml(
+            STRINGS.devicePage.invalidLink,
+          )}</p>`;
+      content = `<section class="device-page" aria-labelledby="ezaiot-device-title">
+        <div class="device-page-head">
+          <div>
+            <span class="step-pill">${escapeHtml(STRINGS.devicePage.eyebrow)}</span>
+            <h2 class="device-page-title" id="ezaiot-device-title" data-role="device-title" tabindex="-1">
+              ${escapeHtml(device.name)}
+            </h2>
+          </div>
+          <span class="badge ${badgeClass}">${escapeHtml(statusLabel)}</span>
+        </div>
+        <div class="device-info-grid">
+          <div class="info-item">
+            <div class="info-label">${escapeHtml(STRINGS.devicePage.manufacturer)}</div>
+            <div class="info-value">${escapeHtml(device.manufacturer || "—")}</div>
+          </div>
+          <div class="info-item">
+            <div class="info-label">${escapeHtml(STRINGS.devicePage.model)}</div>
+            <div class="info-value">${escapeHtml(device.model || "—")}</div>
+          </div>
+          <div class="info-item">
+            <div class="info-label">${escapeHtml(STRINGS.devicePage.entities)}</div>
+            <div class="info-value">${escapeHtml(formatEntityCount(device.entity_count))}</div>
+          </div>
+          <div class="info-item">
+            <div class="info-label">${escapeHtml(STRINGS.devicePage.status)}</div>
+            <div class="info-value">${escapeHtml(statusLabel)}</div>
+          </div>
+        </div>
+        <p class="detail-body">${escapeHtml(STRINGS.devicePage.instructions)}</p>
+        <p class="muted">${escapeHtml(STRINGS.devicePage.note)}</p>
+        ${action}
+      </section>`;
+    }
+
+    return `<style>${STYLES}</style>
+      <div class="page">
+        ${header}
+        <main>
+          <div class="back-row">
+            <button type="button" class="btn btn--ghost" data-action="back-home">
+              ${escapeHtml(STRINGS.devicePage.back)}
+            </button>
+          </div>
+          ${content}
+        </main>
+      </div>`;
   }
 
   _tutorialHtml() {
@@ -1341,6 +1836,36 @@ class EzaiotPanel extends HTMLElement {
     root.querySelectorAll('[data-action="copy-yaml"]').forEach((button) => {
       button.addEventListener("click", () => this._copyYaml(button));
     });
+    root.querySelectorAll('[data-action="restart"]').forEach((button) => {
+      button.addEventListener("click", () => this._restartHomeAssistant());
+    });
+    const goToDevices = root.querySelector('[data-action="go-to-devices"]');
+    if (goToDevices) {
+      goToDevices.addEventListener("click", () => this._scrollToDevices());
+    }
+    root.querySelectorAll('[data-action="open-device"]').forEach((card) => {
+      card.addEventListener("click", () => {
+        const rawIndex = card.getAttribute("data-device-index");
+        const index = Number(rawIndex);
+        if (
+          rawIndex !== null &&
+          rawIndex !== "" &&
+          Number.isInteger(index) &&
+          index >= 0
+        ) {
+          this._openDevice(index);
+        }
+      });
+    });
+    root.querySelectorAll('[data-action="back-home"]').forEach((button) => {
+      button.addEventListener("click", () => this._goHome());
+    });
+    const zhaLink = root.querySelector('[data-role="zha-link"]');
+    if (zhaLink) {
+      zhaLink.addEventListener("click", (event) =>
+        this._navigateToZha(zhaLink, event),
+      );
+    }
     const openTutorial = root.querySelector('[data-action="open-tutorial"]');
     if (openTutorial) {
       openTutorial.addEventListener("click", () => {
@@ -1379,6 +1904,22 @@ class EzaiotPanel extends HTMLElement {
         '[data-action="close-tutorial"]',
       );
       (closeButton || dialog).focus();
+      return;
+    }
+    if (this._pendingFocus === "device-title") {
+      this._pendingFocus = null;
+      const title = root.querySelector('[data-role="device-title"]');
+      if (title && typeof title.focus === "function") {
+        title.focus();
+      }
+      return;
+    }
+    if (this._pendingFocus === "devices") {
+      this._pendingFocus = null;
+      const section = root.querySelector('[data-role="devices-section"]');
+      if (section && typeof section.focus === "function") {
+        section.focus({ preventScroll: true });
+      }
       return;
     }
     if (this._returnFocusToTrigger) {
