@@ -20,6 +20,7 @@ INTEGRATION_MODULES = (
     "custom_components.ezaiot.quirk_update",
     "custom_components.ezaiot.restart_manager",
     "custom_components.ezaiot.state_machine",
+    "custom_components.ezaiot.update",
     "custom_components.ezaiot.yaml_status",
     "custom_components.ezaiot.websocket",
 )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -11,25 +12,48 @@ import custom_components.ezaiot as ezaiot
 from custom_components.ezaiot import (
     panel,
     quirk_lifecycle,
+    quirk_update,
     restart_manager,
     websocket,
 )
 from custom_components.ezaiot.const import (
     DATA_ENTRIES,
     DATA_QUIRK_SOURCE_STATUS,
+    DATA_QUIRK_UPDATE_SERVICE,
     DATA_RESTART_MANAGER,
     DOMAIN,
+    PLATFORMS,
 )
 from custom_components.ezaiot.quirk_source import QuirkSourceStatus
 from custom_components.ezaiot.restart_manager import RestartState
 
 
-def test_setup_entry_initializes_quirks_then_registers_panel_and_ws(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Setup ensures managed quirks, then registers panel and WebSocket."""
-    calls: list[str] = []
+class FakeConfigEntries:
+    """Config-entry manager double recording platform lifecycle calls."""
 
+    def __init__(self, calls: list[str], *, unload_result: bool = True) -> None:
+        self.calls = calls
+        self.unload_result = unload_result
+        self.forwarded: list[tuple[str, tuple[str, ...]]] = []
+        self.unloaded: list[tuple[str, tuple[str, ...]]] = []
+
+    async def async_forward_entry_setups(
+        self, entry: Any, platforms: list[str]
+    ) -> None:
+        self.calls.append("forward")
+        self.forwarded.append((entry.entry_id, tuple(platforms)))
+
+    async def async_unload_platforms(
+        self, entry: Any, platforms: list[str]
+    ) -> bool:
+        self.calls.append("unload_platforms")
+        self.unloaded.append((entry.entry_id, tuple(platforms)))
+        return self.unload_result
+
+
+def _patch_integration(
+    monkeypatch: pytest.MonkeyPatch, calls: list[str]
+) -> tuple[type, type]:
     class FakeRestartManager:
         def __init__(self, hass: object) -> None:
             self.hass = hass
@@ -38,7 +62,13 @@ def test_setup_entry_initializes_quirks_then_registers_panel_and_ws(
             calls.append("restart")
             return RestartState()
 
-    monkeypatch.setattr(restart_manager, "RestartManager", FakeRestartManager)
+    class FakeUpdateService:
+        def __init__(self, hass: object) -> None:
+            calls.append("update_service")
+            self.hass = hass
+
+        async def async_initialize(self) -> None:
+            calls.append("update_service_init")
 
     async def fake_initialize(hass: object) -> QuirkSourceStatus:
         calls.append("quirks")
@@ -56,10 +86,28 @@ def test_setup_entry_initializes_quirks_then_registers_panel_and_ws(
     def fake_remove_panel(hass: object) -> None:
         calls.append("remove_panel")
 
+    def fake_start_tracking(
+        hass: object, entry: object, service: object
+    ) -> None:
+        calls.append("tracking")
+
+    def fake_stop_tracking(hass: object) -> None:
+        calls.append("stop_tracking")
+
+    monkeypatch.setattr(restart_manager, "RestartManager", FakeRestartManager)
     monkeypatch.setattr(
         quirk_lifecycle,
         "async_initialize_managed_quirks",
         fake_initialize,
+    )
+    monkeypatch.setattr(
+        quirk_update, "QuirkUpdateService", FakeUpdateService
+    )
+    monkeypatch.setattr(
+        quirk_update, "async_start_update_tracking", fake_start_tracking
+    )
+    monkeypatch.setattr(
+        quirk_update, "async_stop_update_tracking", fake_stop_tracking
     )
     monkeypatch.setattr(panel, "async_register_panel", fake_register_panel)
     monkeypatch.setattr(
@@ -68,19 +116,66 @@ def test_setup_entry_initializes_quirks_then_registers_panel_and_ws(
         fake_register_websocket,
     )
     monkeypatch.setattr(panel, "async_remove_panel", fake_remove_panel)
-    hass = SimpleNamespace(data={})
+    return FakeRestartManager, FakeUpdateService
+
+
+def test_setup_entry_initializes_services_then_registers_panel_and_ws(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Setup orders services, platform forwarding, tracking and panel UI."""
+    calls: list[str] = []
+    fake_restart, fake_update = _patch_integration(monkeypatch, calls)
+    config_entries = FakeConfigEntries(calls)
+    hass = SimpleNamespace(data={}, config_entries=config_entries)
     entry = SimpleNamespace(entry_id="entry-1")
 
     assert asyncio.run(ezaiot.async_setup_entry(hass, entry)) is True
-    assert calls == ["restart", "quirks", "panel", "websocket"]
+    assert calls == [
+        "restart",
+        "quirks",
+        "update_service",
+        "update_service_init",
+        "forward",
+        "tracking",
+        "panel",
+        "websocket",
+    ]
     assert hass.data[DOMAIN][DATA_ENTRIES] == {"entry-1"}
-    assert isinstance(hass.data[DOMAIN][DATA_RESTART_MANAGER], FakeRestartManager)
+    assert isinstance(
+        hass.data[DOMAIN][DATA_RESTART_MANAGER], fake_restart
+    )
     assert (
         hass.data[DOMAIN][DATA_QUIRK_SOURCE_STATUS]
         is QuirkSourceStatus.OK
     )
+    assert isinstance(
+        hass.data[DOMAIN][DATA_QUIRK_UPDATE_SERVICE], fake_update
+    )
+    assert config_entries.forwarded == [("entry-1", tuple(PLATFORMS))]
 
     assert asyncio.run(ezaiot.async_unload_entry(hass, entry)) is True
-    assert calls[-1] == "remove_panel"
+    assert calls[-3:] == ["unload_platforms", "stop_tracking", "remove_panel"]
+    assert config_entries.unloaded == [("entry-1", tuple(PLATFORMS))]
     assert DOMAIN not in hass.data
     assert asyncio.run(ezaiot.async_unload_entry(hass, entry)) is True
+    assert len(config_entries.unloaded) == 1
+
+
+def test_unload_failure_keeps_domain_state_and_panel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed platform unload leaves the integration registered."""
+    calls: list[str] = []
+    _patch_integration(monkeypatch, calls)
+    config_entries = FakeConfigEntries(calls, unload_result=False)
+    hass = SimpleNamespace(data={}, config_entries=config_entries)
+    entry = SimpleNamespace(entry_id="entry-1")
+    domain_data = {DATA_ENTRIES: {"entry-1"}, "marker": object()}
+    hass.data[DOMAIN] = domain_data
+
+    assert asyncio.run(ezaiot.async_unload_entry(hass, entry)) is False
+
+    assert calls == ["unload_platforms"]
+    assert hass.data[DOMAIN] is domain_data
+    assert domain_data[DATA_ENTRIES] == {"entry-1"}
+    assert len(config_entries.unloaded) == 1

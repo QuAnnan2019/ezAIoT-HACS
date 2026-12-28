@@ -15,7 +15,10 @@ DATA_WEBSOCKET_REGISTERED: Final = "ezaiot_websocket_registered"
 DATA_QUIRK_SOURCE_STATUS: Final = "ezaiot_quirk_source_status"
 DATA_RESTART_MANAGER: Final = "ezaiot_restart_manager"
 DATA_RESTART_STATE: Final = "ezaiot_restart_state"
+DATA_QUIRK_UPDATE_SERVICE: Final = "ezaiot_quirk_update_service"
 DATA_QUIRK_UPDATE_UNSUB: Final = "ezaiot_quirk_update_unsub"
+
+PLATFORMS: Final = ["update"]
 
 PANEL_URL_PATH: Final = "ezaiot"
 PANEL_COMPONENT_NAME: Final = "ezaiot-panel"
