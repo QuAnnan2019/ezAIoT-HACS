@@ -1,6 +1,8 @@
-# ezAIoT 面板状态与重启接口（M1 / M2）
+# ezAIoT 面板状态与重启接口（M1 / M2 / M3）
 
 本文档锁定 `ezaiot/status`、`ezaiot/recheck` 与 `ezaiot/restart` 的请求/返回结构，作为后端与侧栏面板之间的契约。字段变更须同步更新后端、测试、前端与本文档。
+
+M3 的 Quirk 独立 Release、文件校验、备份回滚、周期检查与原生 Update 实体见 [Quirk 独立 Release 与 Update 实体契约](quirk-release.md)。M3 不改变 `ezaiot/status` 的返回字段。
 
 ## 命令
 
@@ -10,7 +12,7 @@
 | `ezaiot/recheck` | 已登录用户（只读） | 与 `ezaiot/status` 相同，用于引导卡内的“重新检查”按钮 |
 | `ezaiot/restart` | 管理员 | 持久化重启请求并调用 `homeassistant.restart`；返回 `{"restart": {...}}` 或错误；重复请求幂等 |
 
-诊断导出、Quirk 更新安装由后续里程碑提供并校验管理员权限。
+诊断导出由后续里程碑提供并校验管理员权限。Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限由 HA 的 Update 平台校验；当前没有独立的 `ezaiot/install_quirk_release` WebSocket 命令。
 
 ## 返回结构
 
@@ -99,8 +101,8 @@
 | 字段 | 取值 |
 |---|---|
 | `directory` | `ready` / `missing` / `invalid` / `unavailable` |
-| `installed_version` | 通过完整性校验的已安装版本，或 `null` |
-| `source_status` | `not_configured` / `ok` / `error`（M1 默认 `not_configured`，GitHub 来源在 M3 接入） |
+| `installed_version` | 通过完整性校验的已安装版本，或 `null`；每次 status 实时读取本地 manifest，Update 实体部署新包后立即反映新版本（即使重启尚未完成） |
+| `source_status` | `not_configured` / `ok` / `error`；反映集成 setup 时的来源解析：托管目录不可用，或需要首次获取但获取/部署失败为 `error`；目录有效且已有受管包（setup 不访问来源）或首次部署成功为 `ok`；仓库留空且需要首次获取时为 `not_configured`。Update 实体的周期检查结果不写回本字段 |
 
 ### devices[].status
 
@@ -135,10 +137,12 @@
 - 集成下一次 setup（HA 重启回来后）读到持久化请求时，将其转入 `last_restart_at`，`requested` 置为 `false`。是否进入 step4 只取决于 Quirk 自报到版本与已安装版本是否一致，从不取决于“是否请求过重启”。
 - WebSocket 错误码：`restart_unavailable`（管理器未初始化）、`restart_state_unavailable`、`restart_failed`；非管理员由 HA 拒绝并返回未授权错误。
 
-## M2 临时口径与未验证项
+## M2 / M3 临时口径与未验证项
 
 - 设备识别临时按 manufacturer 精确匹配 `Rti-Tek`；权威型号清单提供后改为按 Release 清单/型号匹配。
-- Quirk 来源按 PRD 暂留空（默认 provider 返回 `not_configured`）；测试使用夹具包验证部署流程。
+- Quirk 来源按 PRD 暂留空（`QUIRK_RELEASE_REPOSITORY = ""`，未配置时返回 `not_configured`）；M3 使用离线假会话与夹具包验证，尚未对接真实 GitHub Release；契约见 [Quirk 独立 Release 与 Update 实体契约](quirk-release.md)。
+- `quirks.source_status` 保持 setup 时口径；Update 实体的检查结果保存在 Update 服务自身状态，不改变本字段。面板读取 Update 状态并展示更新/重启提示尚未接入。
+- 原生 Update 实体（`update` 平台）、`restart_required` 与周期检查仅在单元测试与 HA 2026.11.2 的导入/实体基类上验证，尚未在真实 HA 实例、真实 GitHub Release 或真机联调。
 - ZHA 设备注册表 identifiers 中 IEEE 的格式（`("zha", "<ieee>")`）依据 HA 2026.11.2 `zha` 组件源码核对；尚未在真实 HA 实例与真机上联调。
 - 自报到内存注册表与设备注册表的关联已在单元测试中使用夹具验证，真机联调留待测试环境接入；Quirk 文件如何上报见 `docs/quirk-self-report.md`。
 - `homeassistant.restart` 在真实 HA 2026.11.2 / HAOS 上的断连、回连时序与多管理员并发尚未真机验证；当前仅有源码依据与 mock 测试。

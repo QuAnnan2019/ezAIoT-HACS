@@ -5,14 +5,20 @@ will guide users through releasing ezAIoT ZHA Quirks, configuring
 `configuration.yaml`, restarting Home Assistant and reconfiguring devices
 from a sidebar panel, with independent Quirk updates and a support entry.
 
-> **Status: early development (M2).** Config flow, managed Quirk
+> **Status: early development (M3).** Config flow, managed Quirk
 > directory/deployment, effective YAML checks, the guide state machine,
 > status/recheck/restart WebSocket commands and the sidebar guide are
 > implemented, including the step 3 administrator restart flow, step 4
 > device cards, the in-panel device page and the ZHA device page link.
-> The Quirk update channel, support center, diagnostics and success page
-> are not implemented yet. Real Home Assistant and device validation is
-> still pending. Do not use this in production.
+> M3 adds the independent Quirk Release channel: strict GitHub Release
+> manifest and ZIP validation, atomic deployment with one retained
+> backup and an internal rollback primitive, a native Update entity
+> (install plus restart-required reporting), an initial background check
+> and six-hour periodic checks. The release repository placeholder
+> (`QUIRK_RELEASE_REPOSITORY`) is still empty and signatures are not
+> implemented. The support center, diagnostics export, success page and
+> review prompt are not implemented yet. Real Home Assistant, GitHub and
+> device validation is still pending. Do not use this in production.
 
 ## Requirements
 
@@ -29,6 +35,7 @@ from a sidebar panel, with independent Quirk updates and a support entry.
 | `tests/` | Pytest unit tests, Home Assistant import smoke tests and Node tests for the panel helpers |
 | `docs/PRD.md` | Approved product requirements (v1.1) |
 | `docs/api-status.md` | Panel status WebSocket contract |
+| `docs/quirk-release.md` | Quirk Release, backup/rollback and Update entity contract |
 | `hacs.json` | HACS repository metadata |
 | `.github/workflows/ci.yml` | Continuous integration checks |
 
@@ -69,4 +76,5 @@ services**, then open **ezAIoT** in the sidebar.
 
 - [Product requirements](docs/PRD.md)
 - [Panel status API](docs/api-status.md)
+- [Quirk release and Update entity contract](docs/quirk-release.md)
 - [Development guide](AGENTS.md)
