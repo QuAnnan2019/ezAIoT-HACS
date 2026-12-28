@@ -1,0 +1,14 @@
+{
+  "config": {
+    "flow_title": "ezAIoT",
+    "step": {
+      "user": {
+        "title": "ezAIoT",
+        "description": "Add the ezAIoT integration to enable the sidebar setup guide."
+      }
+    },
+    "abort": {
+      "already_configured": "ezAIoT is already configured."
+    }
+  }
+}
