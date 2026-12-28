@@ -1013,7 +1013,15 @@ class EzaiotPanel extends HTMLElement {
       );
       return;
     }
-    if (this._loading && !this._status) {
+    if (!this._status) {
+      if (this._loadError) {
+        this._tutorialOpen = false;
+        this._renderStateScreen(
+          STRINGS.loadErrorTitle,
+          this._loadError || STRINGS.loadErrorBody,
+        );
+        return;
+      }
       this.shadowRoot.innerHTML = `<style>${STYLES}</style>
         <div class="page">
           <div class="state-screen">
@@ -1023,14 +1031,6 @@ class EzaiotPanel extends HTMLElement {
             </div>
           </div>
         </div>`;
-      return;
-    }
-    if (this._loadError || !this._status) {
-      this._tutorialOpen = false;
-      this._renderStateScreen(
-        STRINGS.loadErrorTitle,
-        this._loadError || STRINGS.loadErrorBody,
-      );
       return;
     }
 

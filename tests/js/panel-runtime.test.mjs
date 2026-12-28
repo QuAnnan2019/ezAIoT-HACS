@@ -121,6 +121,14 @@ test("panel registers the expected custom element", () => {
   assert.equal(typeof EzaiotPanel, "function");
 });
 
+test("new panel shows loading until hass arrives", () => {
+  const panel = new EzaiotPanel();
+  const html = panel.shadowRoot.innerHTML;
+
+  assert.ok(html.includes("Loading integration status..."));
+  assert.equal(html.includes("Unable to load ezAIoT status"), false);
+});
+
 test("step 2 renders YAML guidance, one recheck and pending devices", async () => {
   const panel = new EzaiotPanel();
   panel._hass = {
