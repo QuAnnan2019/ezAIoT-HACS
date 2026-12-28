@@ -15,14 +15,16 @@ from .const import DATA_ENTRIES, DOMAIN
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up ezAIoT from a config entry."""
     from .panel import async_register_panel
+    from .quirk_lifecycle import async_initialize_managed_quirks
     from .websocket import async_register_websocket_commands
-
-    await async_register_panel(hass)
-    async_register_websocket_commands(hass)
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     entries = domain_data.setdefault(DATA_ENTRIES, set())
     entries.add(entry.entry_id)
+    await async_initialize_managed_quirks(hass)
+
+    await async_register_panel(hass)
+    async_register_websocket_commands(hass)
     return True
 
 

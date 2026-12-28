@@ -5,11 +5,11 @@ will guide users through releasing ezAIoT ZHA Quirks, configuring
 `configuration.yaml`, restarting Home Assistant and reconfiguring devices
 from a sidebar panel, with independent Quirk updates and a support entry.
 
-> **Status: early development (M0).** The repository currently contains the
-> integration skeleton only: config flow, sidebar placeholder panel and a
-> read-only status WebSocket command. The setup guide, YAML checks, Quirk
-> release channel and diagnostics are not implemented yet. Do not use this
-> in production.
+> **Status: early development (M1 backend in progress).** Config flow,
+> managed Quirk directory/deployment, effective YAML checks, the guide state
+> machine and read-only status/recheck WebSocket commands are implemented.
+> The sidebar panel UI, restart flow, Quirk update channel and diagnostics
+> are not implemented yet. Do not use this in production.
 
 ## Requirements
 
@@ -24,6 +24,7 @@ from a sidebar panel, with independent Quirk updates and a support entry.
 | `custom_components/ezaiot/` | Integration code, WebSocket API, frontend panel and translations |
 | `tests/` | Pytest unit tests and Home Assistant import smoke tests |
 | `docs/PRD.md` | Approved product requirements (v1.1) |
+| `docs/api-status.md` | Panel status WebSocket contract |
 | `hacs.json` | HACS repository metadata |
 | `.github/workflows/ci.yml` | Continuous integration checks |
 
@@ -61,4 +62,5 @@ services**, then open **ezAIoT** in the sidebar.
 ## Documentation
 
 - [Product requirements](docs/PRD.md)
+- [Panel status API](docs/api-status.md)
 - [Development guide](AGENTS.md)

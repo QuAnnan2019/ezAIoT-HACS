@@ -8,8 +8,15 @@ INTEGRATION_MODULES = (
     "custom_components.ezaiot",
     "custom_components.ezaiot.config_flow",
     "custom_components.ezaiot.const",
+    "custom_components.ezaiot.device_status",
+    "custom_components.ezaiot.managed_quirks",
     "custom_components.ezaiot.panel",
+    "custom_components.ezaiot.panel_status",
+    "custom_components.ezaiot.quirk_lifecycle",
     "custom_components.ezaiot.quirk_runtime",
+    "custom_components.ezaiot.quirk_source",
+    "custom_components.ezaiot.state_machine",
+    "custom_components.ezaiot.yaml_status",
     "custom_components.ezaiot.websocket",
 )
 
