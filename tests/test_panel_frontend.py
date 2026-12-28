@@ -1,0 +1,97 @@
+"""Static contract checks for the sidebar panel frontend."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FRONTEND = ROOT / "custom_components" / "ezaiot" / "frontend"
+PANEL_JS = (FRONTEND / "ezaiot-panel.js").read_text(encoding="utf-8")
+MODEL_JS = (FRONTEND / "panel-model.js").read_text(encoding="utf-8")
+
+
+def test_panel_imports_model_and_registers_element() -> None:
+    """The panel stays a single custom element backed by pure helpers."""
+    assert 'customElements.define("ezaiot-panel", EzaiotPanel);' in PANEL_JS
+    assert 'from "./panel-model.js"' in PANEL_JS
+    assert "ezaiot/status" in MODEL_JS
+    assert "ezaiot/recheck" in MODEL_JS
+
+
+def test_yaml_snippet_matches_prd() -> None:
+    """The copyable YAML points at the managed ezAIoT directory."""
+    assert (
+        '"zha:\\n  custom_quirks_path: /config/zha_quirks/ezaiot/"'
+        in MODEL_JS
+    )
+
+
+def test_tutorial_dialog_is_accessible_and_contains_required_steps() -> None:
+    """The YAML tutorial is a modal with all four PRD steps and hints."""
+    for text in (
+        'role="dialog"',
+        'aria-modal="true"',
+        'aria-labelledby="ezaiot-tutorial-title"',
+        "How to edit configuration.yaml",
+        "Open an editor",
+        "/config/configuration.yaml",
+        "Add the ZHA configuration",
+        "Save, restart, and recheck",
+        "Use 2 spaces for indentation.",
+        "Do not use tabs.",
+    ):
+        assert text in PANEL_JS
+
+
+def test_amazon_link_rules_and_fallbacks() -> None:
+    """The scenario A link opens safely with the agreed UTM parameters."""
+    assert 'target="_blank"' in PANEL_JS
+    assert 'rel="noopener noreferrer"' in PANEL_JS
+    assert 'utm_source: "ha_integration"' in MODEL_JS
+    assert 'utm_medium: "app"' in MODEL_JS
+    assert 'utm_campaign: "empty_devices"' in MODEL_JS
+    assert "https://www.amazon.com/s?k=ezAIoT" in MODEL_JS
+
+
+def test_single_guide_recheck_affordance() -> None:
+    """Only the guide detail card renders the Recheck control."""
+    assert PANEL_JS.count("this._recheckButtonHtml()") == 1
+    assert "Email support" in PANEL_JS
+    assert 'class="support-link"' in PANEL_JS
+
+
+def test_error_codes_and_english_copy_present() -> None:
+    """Every backend error code is mapped and the UI copy is English."""
+    for code in (
+        "managed_directory_missing",
+        "managed_directory_invalid",
+        "managed_directory_unavailable",
+        "quirk_source_not_configured",
+        "quirk_source_error",
+        "quirk_not_installed",
+    ):
+        assert code in MODEL_JS
+    for text in (
+        "Copy YAML",
+        "Recheck",
+        "Pending configuration",
+        "Ready",
+        "Email support",
+    ):
+        assert text in PANEL_JS
+
+
+def test_auto_polling_lifecycle_is_wired() -> None:
+    """The panel polls only through the lifecycle and pollable states."""
+    assert "POLL_INTERVAL_MS" in PANEL_JS
+    assert "connectedCallback()" in PANEL_JS
+    assert "disconnectedCallback()" in PANEL_JS
+    assert "visibilitychange" in PANEL_JS
+    assert "isPollableState" in PANEL_JS
+
+
+def test_device_section_has_no_action_buttons_in_m1() -> None:
+    """Device cards remain read-only until step 4 lands in M2."""
+    start = PANEL_JS.index("  _devicesHtml(status) {")
+    end = PANEL_JS.index("  _tutorialHtml() {", start)
+    assert "<button" not in PANEL_JS[start:end]

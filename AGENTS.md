@@ -12,7 +12,8 @@ specifies; do not change product behaviour without updating the PRD first.
 - `custom_components/ezaiot/`: Python integration, WebSocket API, frontend
   panel module, translations and brand assets.
 - `tests/`: pytest unit tests plus import smoke tests against the pinned
-  Home Assistant package.
+  Home Assistant package; `tests/js/` holds Node tests for pure panel
+  helpers and rendering.
 - `docs/`: tracked project documentation. `docs/PRD.md` is the product
   baseline; other design notes belong here too.
 - `assets/`: repository level brand assets.
@@ -40,7 +41,8 @@ specifies; do not change product behaviour without updating the PRD first.
 - `pytest-homeassistant-custom-component` is intentionally not used: its
   latest release pins Home Assistant 2026.10.4, which does not match the
   target runtime.
-- Node.js is used only to syntax-check the panel JavaScript.
+- Node.js syntax-checks the panel JavaScript and runs its built-in tests for
+  the pure panel helpers (no npm dependencies).
 
 ## Verified development commands
 
@@ -58,6 +60,7 @@ Run the checks that CI runs:
 .venv/bin/python -m ruff check custom_components tests
 .venv/bin/python -m pytest
 node --check custom_components/ezaiot/frontend/ezaiot-panel.js
+node --test tests/js
 ```
 
 Validate the JSON files:

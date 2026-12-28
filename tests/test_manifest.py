@@ -59,5 +59,9 @@ def test_panel_module_entrypoint() -> None:
     source = (INTEGRATION_DIR / "frontend" / "ezaiot-panel.js").read_text(
         encoding="utf-8"
     )
+    model = (INTEGRATION_DIR / "frontend" / "panel-model.js").read_text(
+        encoding="utf-8"
+    )
     assert 'customElements.define("ezaiot-panel"' in source
-    assert "ezaiot/status" in source
+    assert 'from "./panel-model.js"' in source
+    assert "ezaiot/status" in model

@@ -5,24 +5,25 @@ will guide users through releasing ezAIoT ZHA Quirks, configuring
 `configuration.yaml`, restarting Home Assistant and reconfiguring devices
 from a sidebar panel, with independent Quirk updates and a support entry.
 
-> **Status: early development (M1 backend in progress).** Config flow,
-> managed Quirk directory/deployment, effective YAML checks, the guide state
-> machine and read-only status/recheck WebSocket commands are implemented.
-> The sidebar panel UI, restart flow, Quirk update channel and diagnostics
-> are not implemented yet. Do not use this in production.
+> **Status: early development (M1).** Config flow, managed Quirk
+> directory/deployment, effective YAML checks, the guide state machine,
+> read-only status/recheck WebSocket commands and the step 2 / scenario A
+> sidebar guide are implemented. The restart flow, device reconfiguration
+> page, Quirk update channel, support center and diagnostics are not
+> implemented yet. Do not use this in production.
 
 ## Requirements
 
 - Home Assistant 2026.11 or newer
 - Python 3.14 for development
-- Node.js (only to syntax-check the panel JavaScript)
+- Node.js (to syntax-check the panel JavaScript and run its built-in tests)
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `custom_components/ezaiot/` | Integration code, WebSocket API, frontend panel and translations |
-| `tests/` | Pytest unit tests and Home Assistant import smoke tests |
+| `tests/` | Pytest unit tests, Home Assistant import smoke tests and Node tests for the panel helpers |
 | `docs/PRD.md` | Approved product requirements (v1.1) |
 | `docs/api-status.md` | Panel status WebSocket contract |
 | `hacs.json` | HACS repository metadata |
@@ -50,6 +51,7 @@ Run the checks:
 .venv/bin/python -m ruff check custom_components tests
 .venv/bin/python -m pytest
 node --check custom_components/ezaiot/frontend/ezaiot-panel.js
+node --test tests/js
 ```
 
 ## Local installation for testing

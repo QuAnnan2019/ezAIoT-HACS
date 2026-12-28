@@ -36,6 +36,8 @@ jobs:
           python -m json.tool custom_components/ezaiot/translations/en.json > /dev/null
       - name: Check panel JavaScript
         run: node --check custom_components/ezaiot/frontend/ezaiot-panel.js
+      - name: Run panel JavaScript tests
+        run: node --test tests/js
       - name: Check whitespace
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.before }}"
