@@ -5,12 +5,14 @@ will guide users through releasing ezAIoT ZHA Quirks, configuring
 `configuration.yaml`, restarting Home Assistant and reconfiguring devices
 from a sidebar panel, with independent Quirk updates and a support entry.
 
-> **Status: early development (M1).** Config flow, managed Quirk
+> **Status: early development (M2 backend).** Config flow, managed Quirk
 > directory/deployment, effective YAML checks, the guide state machine,
 > read-only status/recheck WebSocket commands and the step 2 / scenario A
-> sidebar guide are implemented. The restart flow, device reconfiguration
-> page, Quirk update channel, support center and diagnostics are not
-> implemented yet. Do not use this in production.
+> sidebar guide are implemented. The backend now also provides the
+> administrator-only restart command with persisted restart state; the
+> sidebar restart button, device reconfiguration page, Quirk update
+> channel, support center and diagnostics are not implemented yet. Do not
+> use this in production.
 
 ## Requirements
 

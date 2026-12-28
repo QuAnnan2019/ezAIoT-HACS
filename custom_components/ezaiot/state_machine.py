@@ -11,6 +11,7 @@ from .const import EXPECTED_QUIRK_PATH, INTEGRATION_VERSION, SUPPORT_EMAIL
 from .device_status import PanelDevice
 from .managed_quirks import DirectoryStatus
 from .quirk_source import QuirkSourceStatus
+from .restart_manager import RestartState
 from .yaml_status import YamlStatus
 
 
@@ -83,6 +84,7 @@ class PanelStatus:
     installed_version: str | None
     source_status: QuirkSourceStatus
     devices: tuple[PanelDevice, ...]
+    restart: RestartState = RestartState()
 
     def to_payload(self) -> dict[str, Any]:
         """Return the stable JSON contract documented in docs/api-status.md."""
@@ -106,6 +108,7 @@ class PanelStatus:
                 "support_email": SUPPORT_EMAIL,
                 "amazon_url": None,
             },
+            "restart": self.restart.to_payload(),
         }
 
 
@@ -133,6 +136,7 @@ def build_panel_status(
     source_status: QuirkSourceStatus,
     expected_path: str = EXPECTED_QUIRK_PATH,
     integration_version: str = INTEGRATION_VERSION,
+    restart: RestartState | None = None,
 ) -> PanelStatus:
     """Compute the panel state using the priority rules from PRD 5.2."""
     any_ready = any(device.status == "ready" for device in devices)
@@ -179,4 +183,5 @@ def build_panel_status(
         installed_version=installed_version,
         source_status=source_status,
         devices=tuple(devices),
+        restart=restart or RestartState(),
     )

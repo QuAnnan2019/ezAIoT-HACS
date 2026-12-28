@@ -7,6 +7,7 @@ from typing import Any
 
 from .const import (
     DATA_QUIRK_SOURCE_STATUS,
+    DATA_RESTART_STATE,
     DOMAIN,
     EXPECTED_QUIRK_PATH,
     INTEGRATION_VERSION,
@@ -19,6 +20,7 @@ from .managed_quirks import (
     read_manifest,
 )
 from .quirk_source import QuirkSourceStatus
+from .restart_manager import RestartState
 from .state_machine import build_panel_status
 from .yaml_status import async_get_yaml_status
 
@@ -39,6 +41,16 @@ def current_quirk_source_status(hass: Any) -> QuirkSourceStatus:
     return QuirkSourceStatus.NOT_CONFIGURED
 
 
+def current_restart_state(hass: Any) -> RestartState:
+    """Return the restart state recorded for this Home Assistant process."""
+    domain_data = hass.data.get(DOMAIN)
+    if isinstance(domain_data, dict):
+        raw = domain_data.get(DATA_RESTART_STATE)
+        if isinstance(raw, RestartState):
+            return raw
+    return RestartState()
+
+
 async def async_build_status_payload(hass: Any) -> dict[str, Any]:
     """Compute a fresh, redacted status payload for the sidebar panel."""
     config_dir = Path(hass.config.config_dir)
@@ -56,6 +68,7 @@ async def async_build_status_payload(hass: Any) -> dict[str, Any]:
     current_yaml = await async_get_yaml_status(hass, managed_dir)
     devices = collect_ezaiot_devices(hass, installed_version)
     source_status = current_quirk_source_status(hass)
+    restart = current_restart_state(hass)
 
     status = build_panel_status(
         devices=devices,
@@ -65,5 +78,6 @@ async def async_build_status_payload(hass: Any) -> dict[str, Any]:
         source_status=source_status,
         expected_path=EXPECTED_QUIRK_PATH,
         integration_version=INTEGRATION_VERSION,
+        restart=restart,
     )
     return status.to_payload()

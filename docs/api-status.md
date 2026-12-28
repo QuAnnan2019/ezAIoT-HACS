@@ -1,6 +1,6 @@
-# ezAIoT 面板状态接口（M1）
+# ezAIoT 面板状态与重启接口（M1 / M2）
 
-本文档锁定 `ezaiot/status` 与 `ezaiot/recheck` 返回的 payload 结构，作为后端与侧栏面板之间的契约。字段变更须同步更新后端、测试、前端与本文档。
+本文档锁定 `ezaiot/status`、`ezaiot/recheck` 与 `ezaiot/restart` 的请求/返回结构，作为后端与侧栏面板之间的契约。字段变更须同步更新后端、测试、前端与本文档。
 
 ## 命令
 
@@ -8,8 +8,9 @@
 |---|---|---|
 | `ezaiot/status` | 已登录用户（只读） | 实时计算并返回当前状态 |
 | `ezaiot/recheck` | 已登录用户（只读） | 与 `ezaiot/status` 相同，用于引导卡内的“重新检查”按钮 |
+| `ezaiot/restart` | 管理员 | 持久化重启请求并调用 `homeassistant.restart`；返回 `{"restart": {...}}` 或错误；重复请求幂等 |
 
-M1 不实现任何写操作命令；重启、诊断导出、Quirk 更新安装由后续里程碑提供并校验管理员权限。
+诊断导出、Quirk 更新安装由后续里程碑提供并校验管理员权限。
 
 ## 返回结构
 
@@ -47,6 +48,11 @@ M1 不实现任何写操作命令；重启、诊断导出、Quirk 更新安装�
   "links": {
     "support_email": "support@ezaiot.com",
     "amazon_url": null
+  },
+  "restart": {
+    "requested": false,
+    "requested_at": null,
+    "last_restart_at": null
   }
 }
 ```
@@ -64,6 +70,7 @@ M1 不实现任何写操作命令；重启、诊断导出、Quirk 更新安装�
 | `quirks` | object | 托管目录、已安装版本与来源状态 |
 | `devices` | array | 已配对的 ezAIoT 设备摘要；不包含 IEEE 原文或实体 ID |
 | `links` | object | 支持邮箱与 Amazon 外链（当前为 `null` 占位） |
+| `restart` | object | 重启请求与上次完成时间，不参与 state/steps 判定 |
 
 ### state 判定优先级（与 PRD 5.2 一致）
 
@@ -74,14 +81,14 @@ M1 不实现任何写操作命令；重启、诊断导出、Quirk 更新安装�
 5. 有设备且 `yaml.status = configured` → `step3`
 6. 其余 → `step2`
 
-### steps 语义（M1）
+### steps 语义（M1 / M2）
 
 | 步骤字段 | 完成条件 |
 |---|---|
 | `release_quirks` | 托管目录 `ready` 且 `installed_version` 非空 |
 | `configure_yaml` | `yaml.status = configured` |
 | `restart` | 至少一台设备的自报到版本等于 `installed_version` |
-| `reconfigure` | M1 固定为 `todo`，M2 接入重新配置后的识别判定 |
+| `reconfigure` | 现阶段固定为 `todo`；成功页与识别成功判定在后续里程碑接入 |
 
 ### yaml.status
 
@@ -111,9 +118,27 @@ M1 不实现任何写操作命令；重启、诊断导出、Quirk 更新安装�
 | `quirk_source_error` | 获取/部署 Quirk 来源失败 |
 | `quirk_not_installed` | 来源可用但没有通过校验的已安装包 |
 
-## M1 临时口径与未验证项
+### restart
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `requested` | bool | 存在已接受、尚未观察到重启完成的请求 |
+| `requested_at` | string \| null | 待处理请求的 UTC ISO 8601 时间 |
+| `last_restart_at` | string \| null | 最近一次在集成重新初始化前持久化的请求时间（重启完成后转入） |
+
+行为与边界：
+
+- `ezaiot/restart` 仅管理员可调用，服务端再次校验权限。
+- 调用重启服务前先持久化请求（HA `.storage` 私有存储）；持久化失败时不调用服务，返回 `restart_state_unavailable`。
+- 持久化成功后调用 `homeassistant.restart`（仅重启 HA Core）。服务拒绝（如配置校验失败）时回滚状态与存储，返回 `restart_failed`。
+- 处理中的重复/并发请求不会第二次调用重启服务，返回当前请求状态。
+- 集成下一次 setup（HA 重启回来后）读到持久化请求时，将其转入 `last_restart_at`，`requested` 置为 `false`。是否进入 step4 只取决于 Quirk 自报到版本与已安装版本是否一致，从不取决于“是否请求过重启”。
+- WebSocket 错误码：`restart_unavailable`（管理器未初始化）、`restart_state_unavailable`、`restart_failed`；非管理员由 HA 拒绝并返回未授权错误。
+
+## M2 临时口径与未验证项
 
 - 设备识别临时按 manufacturer 精确匹配 `Rti-Tek`；权威型号清单提供后改为按 Release 清单/型号匹配。
 - Quirk 来源按 PRD 暂留空（默认 provider 返回 `not_configured`）；测试使用夹具包验证部署流程。
 - ZHA 设备注册表 identifiers 中 IEEE 的格式（`("zha", "<ieee>")`）依据 HA 2026.11.2 `zha` 组件源码核对；尚未在真实 HA 实例与真机上联调。
-- 自报到内存注册表与设备注册表的关联已在单元测试中使用夹具验证，真机联调留待测试环境接入。
+- 自报到内存注册表与设备注册表的关联已在单元测试中使用夹具验证，真机联调留待测试环境接入；Quirk 文件如何上报见 `docs/quirk-self-report.md`。
+- `homeassistant.restart` 在真实 HA 2026.11.2 / HAOS 上的断连、回连时序与多管理员并发尚未真机验证；当前仅有源码依据与 mock 测试。

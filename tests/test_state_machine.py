@@ -9,6 +9,7 @@ import pytest
 from custom_components.ezaiot.device_status import PanelDevice
 from custom_components.ezaiot.managed_quirks import DirectoryStatus
 from custom_components.ezaiot.quirk_source import QuirkSourceStatus
+from custom_components.ezaiot.restart_manager import RestartState
 from custom_components.ezaiot.state_machine import (
     PanelError,
     PanelState,
@@ -180,6 +181,30 @@ def test_payload_contract_and_redaction() -> None:
         "support_email": "support@ezaiot.com",
         "amazon_url": None,
     }
+    assert payload["restart"] == {
+        "requested": False,
+        "requested_at": None,
+        "last_restart_at": None,
+    }
     dumped = json.dumps(payload)
     assert "00:11:22:33:44:55:66:77" not in dumped
     assert "custom_quirks_path" not in dumped
+
+
+def test_restart_state_is_exposed_without_changing_step() -> None:
+    """Persisted restart metadata is included but never advances the guide."""
+    restart = RestartState(
+        requested_at="2026-12-28T04:00:00+00:00",
+        last_restart_at="2026-12-20T01:02:03+00:00",
+    )
+    status = build_panel_status(
+        devices=(_device(),),
+        yaml_status=YamlStatus.CONFIGURED,
+        directory_status=DirectoryStatus.READY,
+        installed_version="1.2.0",
+        source_status=QuirkSourceStatus.OK,
+        restart=restart,
+    )
+    payload = status.to_payload()
+    assert payload["state"] == "step3"
+    assert payload["restart"] == restart.to_payload()

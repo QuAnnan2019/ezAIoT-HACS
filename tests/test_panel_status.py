@@ -11,7 +11,11 @@ import pytest
 
 from custom_components.ezaiot import managed_quirks as mq
 from custom_components.ezaiot import panel_status
-from custom_components.ezaiot.const import DATA_QUIRK_SOURCE_STATUS, DOMAIN
+from custom_components.ezaiot.const import (
+    DATA_QUIRK_SOURCE_STATUS,
+    DATA_RESTART_STATE,
+    DOMAIN,
+)
 from custom_components.ezaiot.device_status import PanelDevice
 from custom_components.ezaiot.quirk_lifecycle import (
     async_initialize_managed_quirks,
@@ -20,6 +24,7 @@ from custom_components.ezaiot.quirk_source import (
     QuirkSourceResult,
     QuirkSourceStatus,
 )
+from custom_components.ezaiot.restart_manager import RestartState
 from custom_components.ezaiot.yaml_status import YamlStatus
 
 
@@ -117,7 +122,19 @@ def test_build_status_payload_uses_live_state(
     }
     assert payload["yaml"]["status"] == "configured"
     assert payload["devices"][0]["device_id"] == "dev-1"
+    assert payload["restart"] == {
+        "requested": False,
+        "requested_at": None,
+        "last_restart_at": None,
+    }
     assert seen_versions == ["1.2.0"]
+
+    hass.data[DOMAIN][DATA_RESTART_STATE] = RestartState(
+        requested_at="2026-12-28T04:00:00+00:00"
+    )
+    payload = asyncio.run(panel_status.async_build_status_payload(hass))
+    assert payload["restart"]["requested"] is True
+    assert payload["restart"]["requested_at"] == "2026-12-28T04:00:00+00:00"
 
 
 def test_build_status_payload_scenario_a_without_devices(
