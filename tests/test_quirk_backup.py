@@ -1,0 +1,417 @@
+"""Tests for retained managed Quirk backups and internal rollback."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from custom_components.ezaiot import managed_quirks as mq
+from custom_components.ezaiot.const import (
+    BACKUP_DIRNAME,
+    BACKUP_MANIFEST_FILENAME,
+)
+
+
+def _package(
+    version: str, files: dict[str, str]
+) -> mq.QuirkPackage:
+    return mq.QuirkPackage(version=version, files=files)
+
+
+def _v12() -> mq.QuirkPackage:
+    return _package(
+        "1.2.0",
+        {"rti_old.py": "old\n", "rti_shared.py": "v1\n"},
+    )
+
+
+def _v13() -> mq.QuirkPackage:
+    return _package(
+        "1.3.0",
+        {"rti_new.py": "new\n", "rti_shared.py": "v2\n"},
+    )
+
+
+def _v14() -> mq.QuirkPackage:
+    return _package(
+        "1.4.0",
+        {"rti_new.py": "newer\n", "rti_shared.py": "v3\n"},
+    )
+
+
+def _backup_root(tmp_path: Path) -> Path:
+    return mq.managed_directory_path(tmp_path) / BACKUP_DIRNAME
+
+
+def _backup_names(tmp_path: Path) -> set[str]:
+    return {entry.name for entry in _backup_root(tmp_path).iterdir()}
+
+
+def _residual_temp_names(tmp_path: Path) -> list[str]:
+    managed = mq.managed_directory_path(tmp_path)
+    return [
+        entry.name
+        for entry in managed.iterdir()
+        if entry.name.startswith(f"{BACKUP_DIRNAME}.tmp-")
+        or entry.name.startswith(f"{BACKUP_DIRNAME}.old-")
+    ]
+
+
+def test_first_deploy_creates_no_backup(tmp_path: Path) -> None:
+    """There is no previous managed package to retain yet."""
+    mq.deploy_package(tmp_path, _v12())
+
+    assert not _backup_root(tmp_path).exists()
+    assert mq.read_backup_manifest(tmp_path) is None
+
+
+def test_upgrade_retains_verified_previous_package_only(tmp_path: Path) -> None:
+    """An upgrade stores the previous managed files and leaves user files."""
+    mq.deploy_package(tmp_path, _v12())
+    managed = mq.managed_directory_path(tmp_path)
+    (managed / "user_notes.txt").write_text("mine", encoding="utf-8")
+
+    active = mq.deploy_package(tmp_path, _v13())
+
+    assert active.version == "1.3.0"
+    assert mq.read_manifest(tmp_path) == active
+    assert (managed / "rti_old.py").exists() is False
+    assert (managed / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    assert (managed / "user_notes.txt").read_text(encoding="utf-8") == "mine"
+
+    backup_manifest = mq.read_backup_manifest(tmp_path)
+    assert backup_manifest is not None
+    assert backup_manifest.version == "1.2.0"
+    assert [item.name for item in backup_manifest.files] == [
+        "rti_old.py",
+        "rti_shared.py",
+    ]
+    backup = _backup_root(tmp_path)
+    assert _backup_names(tmp_path) == {
+        BACKUP_MANIFEST_FILENAME,
+        "rti_old.py",
+        "rti_shared.py",
+    }
+    assert (backup / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+    assert (backup / "rti_shared.py").read_text(encoding="utf-8") == "v1\n"
+    stored = json.loads(
+        (backup / BACKUP_MANIFEST_FILENAME).read_text(encoding="utf-8")
+    )
+    assert stored["version"] == "1.2.0"
+    assert len(stored["files"]) == 2
+    assert _residual_temp_names(tmp_path) == []
+
+
+def test_repeated_upgrades_keep_only_the_latest_previous_package(
+    tmp_path: Path,
+) -> None:
+    """Each deployment replaces the single retained backup atomically."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+
+    mq.deploy_package(tmp_path, _v14())
+
+    backup = _backup_root(tmp_path)
+    backup_manifest = mq.read_backup_manifest(tmp_path)
+    assert backup_manifest is not None
+    assert backup_manifest.version == "1.3.0"
+    assert _backup_names(tmp_path) == {
+        BACKUP_MANIFEST_FILENAME,
+        "rti_new.py",
+        "rti_shared.py",
+    }
+    assert (backup / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    assert (backup / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert _residual_temp_names(tmp_path) == []
+
+
+def test_rollback_restores_previous_package_and_swaps_backup(
+    tmp_path: Path,
+) -> None:
+    """Rollback restores the backup and retains the replaced package."""
+    mq.deploy_package(tmp_path, _v12())
+    managed = mq.managed_directory_path(tmp_path)
+    (managed / "user_notes.txt").write_text("mine", encoding="utf-8")
+    mq.deploy_package(tmp_path, _v13())
+
+    restored = mq.rollback_package(tmp_path)
+
+    assert restored.version == "1.2.0"
+    assert mq.read_manifest(tmp_path) == restored
+    assert (managed / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v1\n"
+    assert (managed / "rti_new.py").exists() is False
+    assert (managed / "user_notes.txt").read_text(encoding="utf-8") == "mine"
+
+    swapped = mq.read_backup_manifest(tmp_path)
+    assert swapped is not None
+    assert swapped.version == "1.3.0"
+    assert _backup_names(tmp_path) == {
+        BACKUP_MANIFEST_FILENAME,
+        "rti_new.py",
+        "rti_shared.py",
+    }
+    assert (_backup_root(tmp_path) / "rti_shared.py").read_text(
+        encoding="utf-8"
+    ) == "v2\n"
+    assert _residual_temp_names(tmp_path) == []
+
+    restored_again = mq.rollback_package(tmp_path)
+
+    assert restored_again.version == "1.3.0"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    assert (managed / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert (managed / "rti_old.py").exists() is False
+    back_to_v12 = mq.read_backup_manifest(tmp_path)
+    assert back_to_v12 is not None
+    assert back_to_v12.version == "1.2.0"
+
+
+def test_rollback_without_backup_fails_without_changes(tmp_path: Path) -> None:
+    """A fresh install has nothing to roll back to."""
+    mq.deploy_package(tmp_path, _v12())
+    before = mq.read_manifest(tmp_path)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="backup_unavailable"):
+        mq.rollback_package(tmp_path)
+
+    assert mq.read_manifest(tmp_path) == before
+
+
+def test_rollback_rejects_tampered_backup_file(tmp_path: Path) -> None:
+    """A backup file that no longer matches its checksum is refused."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    (_backup_root(tmp_path) / "rti_old.py").write_text(
+        "tampered\n", encoding="utf-8"
+    )
+    active_before = mq.read_manifest(tmp_path)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="backup_corrupt"):
+        mq.rollback_package(tmp_path)
+
+    assert mq.read_manifest(tmp_path) == active_before
+    assert mq.read_backup_manifest(tmp_path) is None
+
+
+def test_rollback_rejects_corrupt_backup_manifest(tmp_path: Path) -> None:
+    """An unreadable backup manifest reports the backup as corrupt."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    (_backup_root(tmp_path) / BACKUP_MANIFEST_FILENAME).write_text(
+        "{not json", encoding="utf-8"
+    )
+
+    with pytest.raises(mq.QuirkDeploymentError, match="backup_corrupt"):
+        mq.rollback_package(tmp_path)
+
+    assert mq.read_backup_manifest(tmp_path) is None
+
+
+def test_rollback_refuses_unmanaged_file_conflict(tmp_path: Path) -> None:
+    """Rollback never overwrites a file the active package does not own."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    unmanaged = managed / "rti_old.py"
+    unmanaged.write_text("user file", encoding="utf-8")
+    active_before = mq.read_manifest(tmp_path)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="unmanaged_file_conflict"):
+        mq.rollback_package(tmp_path)
+
+    assert mq.read_manifest(tmp_path) == active_before
+    assert unmanaged.read_text(encoding="utf-8") == "user file"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+
+
+def test_rollback_failure_restores_active_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write failure during rollback leaves the active package intact."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    real_atomic_write = mq._atomic_write
+    failed = False
+
+    def flaky_atomic_write(path: Path, data: bytes) -> None:
+        nonlocal failed
+        if not failed and path.name == "rti_shared.py":
+            failed = True
+            raise OSError("disk full")
+        real_atomic_write(path, data)
+
+    monkeypatch.setattr(mq, "_atomic_write", flaky_atomic_write)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="quirk_rollback_failed"):
+        mq.rollback_package(tmp_path)
+
+    managed = mq.managed_directory_path(tmp_path)
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.3.0"
+    assert (managed / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    assert (managed / "rti_old.py").exists() is False
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+
+
+def test_rollback_backup_rotation_failure_restores_active_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failing to retain the replaced package reverts the restored files."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    real_write_backup = mq._write_backup_dir
+
+    def flaky_write_backup(
+        managed_dir: Path,
+        manifest: mq.ManagedManifest,
+        files: dict[str, bytes],
+    ) -> None:
+        if manifest.version == "1.3.0":
+            raise OSError("disk full")
+        real_write_backup(managed_dir, manifest, files)
+
+    monkeypatch.setattr(mq, "_write_backup_dir", flaky_write_backup)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="quirk_backup_failed"):
+        mq.rollback_package(tmp_path)
+
+    managed = mq.managed_directory_path(tmp_path)
+    assert (managed / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    assert (managed / "rti_old.py").exists() is False
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.3.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+
+
+def test_upgrade_failure_to_write_backup_restores_previous_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If retaining the old package fails, deployment is undone."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    real_write_backup = mq._write_backup_dir
+
+    def failing_write_backup(
+        managed_dir: Path,
+        manifest: mq.ManagedManifest,
+        files: dict[str, bytes],
+    ) -> None:
+        if manifest.version == "1.3.0":
+            raise OSError("disk full")
+        real_write_backup(managed_dir, manifest, files)
+
+    monkeypatch.setattr(mq, "_write_backup_dir", failing_write_backup)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="quirk_backup_failed"):
+        mq.deploy_package(tmp_path, _v14())
+
+    managed = mq.managed_directory_path(tmp_path)
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.3.0"
+    assert (managed / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+    assert _residual_temp_names(tmp_path) == []
+
+
+def test_backup_path_occupied_by_file_is_rejected_and_rolled_back(
+    tmp_path: Path,
+) -> None:
+    """A non-directory backup path blocks upgrades without clobbering it."""
+    mq.deploy_package(tmp_path, _v12())
+    managed = mq.managed_directory_path(tmp_path)
+    blocker = managed / BACKUP_DIRNAME
+    blocker.write_text("user data", encoding="utf-8")
+
+    with pytest.raises(mq.QuirkDeploymentError, match="invalid_backup_path"):
+        mq.deploy_package(tmp_path, _v13())
+
+    assert blocker.read_text(encoding="utf-8") == "user data"
+    assert (managed / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v1\n"
+    assert (managed / "rti_new.py").exists() is False
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.2.0"
+    assert mq.read_backup_manifest(tmp_path) is None
+
+
+def test_backup_path_symlink_is_rejected_and_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A symlink at the backup path blocks upgrades safely."""
+    mq.deploy_package(tmp_path, _v12())
+    managed = mq.managed_directory_path(tmp_path)
+    backup = managed / BACKUP_DIRNAME
+    backup.mkdir()
+    real_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: self == backup or real_is_symlink(self),
+    )
+
+    with pytest.raises(mq.QuirkDeploymentError, match="invalid_backup_path"):
+        mq.deploy_package(tmp_path, _v13())
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.2.0"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v1\n"
+    assert (managed / "rti_new.py").exists() is False
+
+
+def test_corrupt_previous_package_blocks_upgrade_before_writes(
+    tmp_path: Path,
+) -> None:
+    """A tampered active package is never silently replaced or backed up."""
+    mq.deploy_package(tmp_path, _v12())
+    managed = mq.managed_directory_path(tmp_path)
+    (managed / "rti_shared.py").write_text("bad\n", encoding="utf-8")
+
+    with pytest.raises(
+        mq.QuirkDeploymentError, match="previous_package_corrupt"
+    ):
+        mq.deploy_package(tmp_path, _v13())
+
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "bad\n"
+    assert (managed / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+    assert (managed / "rti_new.py").exists() is False
+    assert not _backup_root(tmp_path).exists()
+    stored = json.loads(
+        (managed / mq.MANIFEST_FILENAME).read_text(encoding="utf-8")
+    )
+    assert stored["version"] == "1.2.0"
+
+
+def test_read_backup_manifest_handles_missing_or_invalid_paths(
+    tmp_path: Path,
+) -> None:
+    """Inspection returns None instead of raising for unusable backups."""
+    assert mq.read_backup_manifest(tmp_path) is None
+    mq.deploy_package(tmp_path, _v12())
+    managed = mq.managed_directory_path(tmp_path)
+    blocker = managed / BACKUP_DIRNAME
+    blocker.write_text("not a directory", encoding="utf-8")
+    assert mq.read_backup_manifest(tmp_path) is None
+    blocker.unlink()
+    mq.deploy_package(tmp_path, _v13())
+    (_backup_root(tmp_path) / "rti_old.py").unlink()
+    assert mq.read_backup_manifest(tmp_path) is None

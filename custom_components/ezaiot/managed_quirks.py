@@ -6,14 +6,18 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
+from uuid import uuid4
 
 from .const import (
+    BACKUP_DIRNAME,
+    BACKUP_MANIFEST_FILENAME,
     MANAGED_QUIRK_DIRNAME,
     MANAGED_QUIRK_SUBDIRNAME,
     MANIFEST_FILENAME,
@@ -309,6 +313,121 @@ def _restore_paths(path: Path, original: bytes | None) -> None:
     _atomic_write(path, original)
 
 
+def _capture_package_files(
+    directory: Path, manifest: ManagedManifest, *, error_code: str
+) -> dict[str, bytes]:
+    """Read and verify every file owned by a manifest."""
+    captured: dict[str, bytes] = {}
+    for item in manifest.files:
+        path = directory / item.name
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise QuirkDeploymentError(error_code)
+            data = path.read_bytes()
+        except OSError as exc:
+            raise QuirkDeploymentError(error_code) from exc
+        if len(data) != item.size:
+            raise QuirkDeploymentError(error_code)
+        if hashlib.sha256(data).hexdigest() != item.sha256:
+            raise QuirkDeploymentError(error_code)
+        captured[item.name] = data
+    return captured
+
+
+def _write_backup_dir(
+    managed_dir: Path,
+    manifest: ManagedManifest,
+    files: Mapping[str, bytes],
+) -> None:
+    """Atomically replace the single retained previous managed package."""
+    backup_root = managed_dir / BACKUP_DIRNAME
+    if backup_root.is_symlink() or (
+        backup_root.exists() and not backup_root.is_dir()
+    ):
+        raise QuirkDeploymentError("invalid_backup_path")
+
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=f"{BACKUP_DIRNAME}.tmp-", dir=str(managed_dir)
+        )
+    )
+    retired: Path | None = None
+    try:
+        for item in manifest.files:
+            data = files.get(item.name)
+            if (
+                data is None
+                or len(data) != item.size
+                or hashlib.sha256(data).hexdigest() != item.sha256
+            ):
+                raise QuirkDeploymentError("quirk_backup_failed")
+            (staging / item.name).write_bytes(data)
+        (staging / BACKUP_MANIFEST_FILENAME).write_bytes(
+            _manifest_bytes(manifest)
+        )
+
+        if backup_root.exists():
+            retired = managed_dir / f"{BACKUP_DIRNAME}.old-{uuid4().hex}"
+            os.replace(backup_root, retired)
+        try:
+            os.replace(staging, backup_root)
+        except Exception:
+            if retired is not None and retired.exists():
+                try:
+                    os.replace(retired, backup_root)
+                except OSError:
+                    pass
+            raise
+        staging = None  # type: ignore[assignment]
+        if retired is not None:
+            shutil.rmtree(retired, ignore_errors=True)
+            retired = None
+    except QuirkDeploymentError:
+        raise
+    except OSError as exc:
+        raise QuirkDeploymentError("quirk_backup_failed") from exc
+    finally:
+        if staging is not None and staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _read_backup_package(
+    managed_dir: Path,
+) -> tuple[ManagedManifest, dict[str, bytes]]:
+    """Return the verified backup manifest and file contents."""
+    backup_root = managed_dir / BACKUP_DIRNAME
+    if backup_root.is_symlink() or (
+        backup_root.exists() and not backup_root.is_dir()
+    ):
+        raise QuirkDeploymentError("invalid_backup_path")
+    if not backup_root.exists():
+        raise QuirkDeploymentError("backup_unavailable")
+    try:
+        manifest = _read_manifest_file(
+            backup_root / BACKUP_MANIFEST_FILENAME
+        )
+    except QuirkDeploymentError as exc:
+        raise QuirkDeploymentError("backup_corrupt") from exc
+    if manifest is None:
+        raise QuirkDeploymentError("backup_unavailable")
+    files = _capture_package_files(
+        backup_root, manifest, error_code="backup_corrupt"
+    )
+    return manifest, files
+
+
+def read_backup_manifest(config_dir: Path) -> ManagedManifest | None:
+    """Return the verified backup manifest, or None when unavailable."""
+    managed_dir = managed_directory_path(config_dir)
+    try:
+        if managed_dir.is_symlink() or not managed_dir.is_dir():
+            return None
+        manifest, _files = _read_backup_package(managed_dir)
+    except (OSError, QuirkDeploymentError):
+        return None
+    return manifest
+
+
 def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
     """Deploy a validated package into the managed directory atomically.
 
@@ -329,6 +448,13 @@ def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
     old_owned = (
         {item.name for item in old_manifest.files} if old_manifest else set()
     )
+    old_files: dict[str, bytes] = {}
+    if old_manifest is not None:
+        old_files = _capture_package_files(
+            managed_dir,
+            old_manifest,
+            error_code="previous_package_corrupt",
+        )
     new_names = set(encoded)
 
     for name in sorted(new_names):
@@ -364,4 +490,94 @@ def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
             ) from rollback_exc
         raise QuirkDeploymentError("quirk_deployment_failed") from exc
 
+    if old_manifest is not None:
+        try:
+            _write_backup_dir(managed_dir, old_manifest, old_files)
+        except Exception as exc:
+            try:
+                for path, original in backups.items():
+                    _restore_paths(path, original)
+            except Exception as rollback_exc:
+                raise QuirkDeploymentError(
+                    "quirk_deployment_rollback_failed"
+                ) from rollback_exc
+            if isinstance(exc, QuirkDeploymentError) and str(exc) in {
+                "invalid_backup_path",
+                "quirk_backup_failed",
+            }:
+                raise
+            raise QuirkDeploymentError("quirk_backup_failed") from exc
+
     return new_manifest
+
+
+def rollback_package(config_dir: Path) -> ManagedManifest:
+    """Restore the previous managed package from the retained backup.
+
+    This is an internal recovery primitive. It is not exposed through the
+    panel or WebSocket API.
+    """
+    status = directory_status(config_dir)
+    if status is not DirectoryStatus.READY:
+        raise QuirkDeploymentError(f"managed_directory_{status.value}")
+    managed_dir = managed_directory_path(config_dir)
+    manifest_path = managed_dir / MANIFEST_FILENAME
+    current_manifest = _read_manifest_file(manifest_path)
+    if current_manifest is None:
+        raise QuirkDeploymentError("current_package_missing")
+    current_files = _capture_package_files(
+        managed_dir, current_manifest, error_code="current_package_corrupt"
+    )
+    backup_manifest, backup_files = _read_backup_package(managed_dir)
+
+    old_owned = set(current_files)
+    target_names = {item.name for item in backup_manifest.files}
+    for name in sorted(target_names):
+        target = managed_dir / name
+        if target.is_symlink() or target.is_dir():
+            raise QuirkDeploymentError("invalid_managed_path")
+        if target.exists() and name not in old_owned:
+            raise QuirkDeploymentError("unmanaged_file_conflict")
+
+    touched_paths: list[Path] = [manifest_path]
+    touched_paths.extend(
+        managed_dir / name for name in sorted(old_owned | target_names)
+    )
+    backups: dict[Path, bytes | None] = {}
+    for path in touched_paths:
+        backups[path] = _backup_path(path)
+
+    try:
+        for item in backup_manifest.files:
+            _atomic_write(managed_dir / item.name, backup_files[item.name])
+        for name in sorted(old_owned - target_names):
+            (managed_dir / name).unlink(missing_ok=True)
+        _atomic_write(manifest_path, _manifest_bytes(backup_manifest))
+    except Exception as exc:
+        try:
+            for path, original in backups.items():
+                _restore_paths(path, original)
+        except Exception as rollback_exc:
+            raise QuirkDeploymentError(
+                "quirk_rollback_rollback_failed"
+            ) from rollback_exc
+        raise QuirkDeploymentError("quirk_rollback_failed") from exc
+
+    try:
+        _write_backup_dir(managed_dir, current_manifest, current_files)
+    except Exception as exc:
+        try:
+            for path, original in backups.items():
+                _restore_paths(path, original)
+        except Exception as rollback_exc:
+            raise QuirkDeploymentError(
+                "quirk_rollback_rollback_failed"
+            ) from rollback_exc
+        if isinstance(exc, QuirkDeploymentError) and str(exc) in {
+            "invalid_backup_path",
+            "quirk_backup_failed",
+        }:
+            raise
+        raise QuirkDeploymentError("quirk_backup_failed") from exc
+
+    return backup_manifest
