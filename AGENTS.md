@@ -11,7 +11,8 @@ specifies; do not change product behaviour without updating the PRD first.
 
 - `custom_components/ezaiot/`: Python integration, WebSocket API, frontend
   panel module, translations and brand assets.
-- `tests/`: pytest tests that do not require a running Home Assistant.
+- `tests/`: pytest unit tests plus import smoke tests against the pinned
+  Home Assistant package.
 - `docs/`: tracked project documentation. `docs/PRD.md` is the product
   baseline; other design notes belong here too.
 - `assets/`: repository level brand assets.
@@ -34,7 +35,11 @@ specifies; do not change product behaviour without updating the PRD first.
 ## Toolchain
 
 - Target runtime: Home Assistant 2026.11 or newer, Python 3.14.
-- Test tools: `pytest` and `ruff` pinned in `requirements_test.txt`.
+- Test tools: `pytest`, `ruff` and `homeassistant==2026.11.2` pinned in
+  `requirements_test.txt`.
+- `pytest-homeassistant-custom-component` is intentionally not used: its
+  latest release pins Home Assistant 2026.10.4, which does not match the
+  target runtime.
 - Node.js is used only to syntax-check the panel JavaScript.
 
 ## Verified development commands

@@ -22,7 +22,7 @@ from a sidebar panel, with independent Quirk updates and a support entry.
 | Path | Purpose |
 |---|---|
 | `custom_components/ezaiot/` | Integration code, WebSocket API, frontend panel and translations |
-| `tests/` | Pytest tests that do not need a running Home Assistant |
+| `tests/` | Pytest unit tests and Home Assistant import smoke tests |
 | `docs/PRD.md` | Approved product requirements (v1.1) |
 | `hacs.json` | HACS repository metadata |
 | `.github/workflows/ci.yml` | Continuous integration checks |
@@ -38,6 +38,10 @@ python3.14 -m venv .venv
 
 On Windows use `.venv\Scripts\python.exe` instead of
 `.venv/bin/python`.
+
+`requirements_test.txt` pins Home Assistant 2026.11.2 so the import smoke
+tests run against the target runtime. `pytest-homeassistant-custom-component`
+is not used because its latest release still pins Home Assistant 2026.10.4.
 
 Run the checks:
 
