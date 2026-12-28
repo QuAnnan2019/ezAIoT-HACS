@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   AMAZON_PLACEHOLDER_URL,
   AMAZON_UTM,
+  DIAGNOSTICS_COMMAND,
   EXPECTED_QUIRK_PATH,
   POLL_INTERVAL_MS,
   RECHECK_COMMAND,
@@ -16,12 +17,15 @@ import {
   buildSupportMailto,
   buildZhaDeviceUrl,
   detailKind,
+  diagnosticsErrorMessage,
   errorMessage,
   escapeHtml,
   formatDeviceMeta,
   formatEntityCount,
   isPollableState,
   normalizeDeviceId,
+  normalizeDiagnosticsFilename,
+  normalizeDiagnosticsResponse,
   normalizePayload,
   normalizeState,
   normalizeSupportEmail,
@@ -74,6 +78,7 @@ test("constants match the backend contract", () => {
   assert.equal(STATUS_COMMAND, "ezaiot/status");
   assert.equal(RECHECK_COMMAND, "ezaiot/recheck");
   assert.equal(RESTART_COMMAND, "ezaiot/restart");
+  assert.equal(DIAGNOSTICS_COMMAND, "ezaiot/download_diagnostics");
   assert.equal(
     YAML_SNIPPET,
     ["zha:", "  custom_quirks_path: /config/zha_quirks/ezaiot/"].join("\n"),
@@ -202,6 +207,99 @@ test("restartErrorMessage covers documented failure codes", () => {
   }
   assert.equal(restartErrorMessage("toString"), restartErrorMessage("unknown"));
   assert.equal(restartErrorMessage(undefined), restartErrorMessage("unknown"));
+});
+
+test("diagnosticsErrorMessage covers documented failure codes", () => {
+  for (const code of [
+    "diagnostics_failed",
+    "unauthorized",
+    "diagnostics_invalid_response",
+    "diagnostics_download_failed",
+  ]) {
+    const message = diagnosticsErrorMessage(code);
+    assert.equal(typeof message, "string");
+    assert.ok(message.length > 10);
+  }
+  assert.equal(
+    diagnosticsErrorMessage("toString"),
+    diagnosticsErrorMessage("unknown"),
+  );
+  assert.equal(
+    diagnosticsErrorMessage(undefined),
+    diagnosticsErrorMessage("unknown"),
+  );
+});
+
+test("diagnostics filenames are strict and safe for download", () => {
+  assert.equal(
+    normalizeDiagnosticsFilename(" ezaiot-diagnostics-20261228-123456.json "),
+    "ezaiot-diagnostics-20261228-123456.json",
+  );
+  assert.equal(
+    normalizeDiagnosticsFilename(
+      "a" + "b".repeat(122) + ".json",
+    ).length,
+    128,
+  );
+  for (const bad of [
+    null,
+    undefined,
+    42,
+    "",
+    "   ",
+    "../evil.json",
+    "..evil.json",
+    "evil..json",
+    ".hidden.json",
+    "a/b.json",
+    "a\\b.json",
+    "evil.json.txt",
+    "evil.js",
+    "has space.json",
+    "a" + "b".repeat(123) + ".json",
+    "-leading-dash.json",
+  ]) {
+    assert.equal(normalizeDiagnosticsFilename(bad), null);
+  }
+});
+
+test("normalizeDiagnosticsResponse validates export envelopes", () => {
+  const data = { integration_version: "0.1.0", devices: [] };
+  assert.deepEqual(
+    normalizeDiagnosticsResponse({
+      filename: "ezaiot-diagnostics-20261228-123456.json",
+      data,
+    }),
+    {
+      filename: "ezaiot-diagnostics-20261228-123456.json",
+      data,
+    },
+  );
+  for (const bad of [
+    null,
+    undefined,
+    "payload",
+    [],
+    {},
+    { filename: "../evil.json", data: {} },
+    { filename: "ok.json", data: null },
+  ]) {
+    assert.equal(normalizeDiagnosticsResponse(bad), null);
+  }
+  for (const badData of [null, [], "data", 3]) {
+    assert.equal(
+      normalizeDiagnosticsResponse({ filename: "ok.json", data: badData }),
+      null,
+    );
+  }
+  assert.deepEqual(
+    normalizeDiagnosticsResponse({
+      filename: "ok.json",
+      data: { keep: true },
+      extra: "ignored",
+    }),
+    { filename: "ok.json", data: { keep: true } },
+  );
 });
 
 test("device ids and ZHA deep links are strictly validated", () => {

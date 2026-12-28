@@ -129,6 +129,25 @@ ZHA/zigpy 的端点对象不是稳定公开 API。读取逻辑集中在
 供 Home Assistant 原生诊断复用同一份脱敏文档；它不使用 `entry` 中的
 数据，返回结构与面板导出一致（不含 `filename` 包装）。
 
+## 前端交互（支持中心 06）
+
+- 面板首页与设备页顶部 `Email support` 入口可进入支持页；支持页标题为
+  `Contact technical support`，文案对应 PRD「遇到设备识别问题？请在退货前
+  联系技术支持」。
+- 展示客服邮箱 `support@ezaiot.com`（`links.support_email`，经
+  `normalizeSupportEmail` 校验并通过 `buildSupportMailto` 生成 `mailto:`），
+  提供 `Write email`（mailto 链接）与 `Copy email`（剪贴板 API，失败时回退
+  `execCommand("copy")`），复制后显示成功或失败反馈。
+- 回复时效说明为占位文案，定稿前保持占位。
+- 只保留一个诊断导出按钮 `Download diagnostics`，仅管理员可见并可用；
+  非管理员看到管理员提示。点击后调用 `ezaiot/download_diagnostics`，
+  前端校验响应为对象、文件名匹配
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.json$` 且不含 `..`，`data` 为普通
+  对象，再用 `Blob` 与临时 `<a download>` 触发下载，并显示成功或失败反馈。
+  前端不读取、改动或拼接诊断内容。
+- 支持中心不提供说明书、YouTube 等入口；成功页（08）与索评不在 M4a
+  范围内。
+
 ## 验证范围与未验证项
 
 已执行（离线单元测试与静态检查）：
@@ -141,11 +160,13 @@ ZHA/zigpy 的端点对象不是稳定公开 API。读取逻辑集中在
   注册、管理员校验、成功返回与失败错误码。
 - `tests/test_integration_import.py`：在 HA 2026.11.2 包上导入
   `custom_components.ezaiot.diagnostics`。
+- Node 运行时测试覆盖支持中心渲染、邮箱复制反馈、管理员下载成功、
+  非法文件名/响应、构建失败重试与浏览器下载失败恢复。
 
 尚未验证：
 
 - 真实 Home Assistant 2026.11.2 + ZHA 2.4.3 + 真机上的
   `async_get_zha_device_proxy` 实际对象与端点字段；当前依据 HA 源码与
   模拟对象。
-- 面板侧下载与支持中心交互在 M4a 的后续提交中接入，届时补充验证范围。
+- 真实 HA 侧栏面板中的复制邮箱与浏览器 JSON 下载行为（含 iframe 权限）。
 - 成功页（08）、索评规则与多语言不在 M4a 范围。

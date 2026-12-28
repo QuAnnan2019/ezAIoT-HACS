@@ -150,7 +150,8 @@ Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限
 
 ## M4a 支持中心与诊断导出
 
-- `ezaiot/download_diagnostics` 已按 `docs/diagnostics.md` 接入：管理员可获取含时间戳的脱敏诊断导出，非管理员被拒绝。
+- 支持中心（06）与 `ezaiot/download_diagnostics` 已按 `docs/diagnostics.md` 接入：管理员可下载含时间戳的脱敏 JSON，普通用户只看到管理员提示。
+- 支持中心展示客服邮箱、`mailto:` 写邮件、复制邮箱（含反馈）、回复时效占位与唯一的诊断导出按钮；不提供说明书、YouTube 等入口。
 - 脱敏导出只输出版本、Quirk 状态与受管文件名、设备摘要（IEEE 仅哈希、端点簇 ID）与问题代码；不含设备名、IEEE 原文、设备/实体 ID、令牌、原始属性或私有路径。
 - ZHA 端点摘要依赖 ZHA/zigpy 内部对象，读取集中在 `diagnostics.py` 的适配函数；任何异常降级为 `zha_endpoints_unavailable`。真实 HA 与真机联调尚未执行。
 - 成功页（08）、索评规则、多语言与回复时效定稿不在 M4a 范围内，仍未实现。

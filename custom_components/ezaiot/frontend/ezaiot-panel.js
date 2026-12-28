@@ -1,4 +1,5 @@
 import {
+  DIAGNOSTICS_COMMAND,
   POLL_INTERVAL_MS,
   RECHECK_COMMAND,
   RESTART_COMMAND,
@@ -9,12 +10,15 @@ import {
   buildSupportMailto,
   buildZhaDeviceUrl,
   detailKind,
+  diagnosticsErrorMessage,
   errorMessage,
   escapeHtml,
   formatEntityCount,
   formatDeviceMeta,
   isPollableState,
+  normalizeDiagnosticsResponse,
   normalizePayload,
+  normalizeSupportEmail,
   releaseErrorMessage,
   restartErrorMessage,
 } from "./panel-model.js";
@@ -187,6 +191,32 @@ const STRINGS = Object.freeze({
     statusReady: "Ready",
     statusPending: "Pending configuration",
   },
+  support: {
+    back: "← Back",
+    eyebrow: "Support",
+    title: "Contact technical support",
+    intro:
+      "Having trouble identifying your device? Please contact technical " +
+      "support before returning it.",
+    emailLabel: "Email",
+    writeEmail: "Write email",
+    copyEmail: "Copy email",
+    emailCopied: "Email address copied to clipboard.",
+    emailCopyFailed:
+      "Could not copy the email address. Select it and copy it manually.",
+    responseTime:
+      "Support replies within 1-2 business days (placeholder).",
+    diagnosticsTitle: "Diagnostics",
+    diagnosticsBody:
+      "Download a redacted diagnostics report and attach it to your " +
+      "email to help support investigate.",
+    downloadDiagnostics: "Download diagnostics",
+    preparingDiagnostics: "Preparing diagnostics...",
+    diagnosticsDownloaded: "Diagnostics report downloaded.",
+    diagnosticsAdminOnly:
+      "Only administrators can download diagnostics. Ask an " +
+      "administrator to export the report.",
+  },
   tutorial: {
     title: "How to edit configuration.yaml",
     close: "Close",
@@ -275,9 +305,11 @@ const STYLES = `
     margin-top: 2px;
   }
   .support-link {
+    background: transparent;
     border: 1px solid var(--divider-color);
     border-radius: 999px;
     color: var(--primary-color, #03a9f4);
+    cursor: pointer;
     font-weight: 500;
     padding: 8px 14px;
     text-decoration: none;
@@ -769,6 +801,41 @@ const STYLES = `
     gap: 12px;
     margin-top: 16px;
   }
+  .support-contact {
+    margin-top: 18px;
+  }
+  .support-email {
+    color: var(--primary-color, #03a9f4);
+    display: inline-block;
+    font-size: 24px;
+    font-weight: 600;
+    margin-top: 4px;
+    text-decoration: none;
+    word-break: break-all;
+  }
+  .support-email:hover {
+    text-decoration: underline;
+  }
+  .support-actions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .support-response {
+    margin-top: 12px;
+  }
+  .support-section {
+    border-top: 1px solid var(--divider-color);
+    margin-top: 22px;
+    padding-top: 20px;
+  }
+  .support-section-title {
+    font-size: 18px;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
   .state-screen {
     margin: 48px auto;
     max-width: 560px;
@@ -933,8 +1000,13 @@ class EzaiotPanel extends HTMLElement {
     this._restarting = false;
     this._restartCalling = false;
     this._restartError = null;
+    this._diagnosticsBusy = false;
+    this._diagnosticsError = null;
+    this._diagnosticsFeedback = null;
+    this._emailCopyFeedback = null;
     this._pollTimer = null;
     this._copyFeedbackTimer = null;
+    this._emailCopyTimer = null;
     this._onVisibilityChange = () => {
       if (
         typeof document !== "undefined" &&
@@ -979,6 +1051,7 @@ class EzaiotPanel extends HTMLElement {
       this._pollTimer = null;
     }
     this._clearCopyFeedbackTimer();
+    this._clearEmailCopyTimer();
   }
 
   set hass(hass) {
@@ -1199,10 +1272,25 @@ class EzaiotPanel extends HTMLElement {
     this._render();
   }
 
+  _openSupport() {
+    if (!this._status) {
+      return;
+    }
+    this._view = "support";
+    this._selectedDeviceId = null;
+    this._pendingFocus = "support-title";
+    this._diagnosticsError = null;
+    this._diagnosticsFeedback = null;
+    this._emailCopyFeedback = null;
+    this._clearEmailCopyTimer();
+    this._render();
+  }
+
   _goHome() {
+    const fromSupport = this._view === "support";
     this._view = "home";
     this._selectedDeviceId = null;
-    this._pendingFocus = "devices";
+    this._pendingFocus = fromSupport ? "support-entry" : "devices";
     this._render();
   }
 
@@ -1383,24 +1471,15 @@ class EzaiotPanel extends HTMLElement {
     const status = this._status;
     if (this._view === "device") {
       this.shadowRoot.innerHTML = this._deviceViewHtml(status);
+    } else if (this._view === "support") {
+      this.shadowRoot.innerHTML = this._supportViewHtml(status);
     } else {
       const activeIndex = activeStepIndex(status);
       const detail = detailKind(status);
       const banner = this._bannerFor(status);
       this.shadowRoot.innerHTML = `<style>${STYLES}</style>
         <div class="page">
-          <header class="app-header">
-            <div class="brand">
-              <span class="brand-mark" aria-hidden="true">e</span>
-              <div>
-                <h1>${escapeHtml(STRINGS.appTitle)}</h1>
-                <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
-              </div>
-            </div>
-            <a class="support-link" data-role="support-link">
-              ${escapeHtml(STRINGS.emailSupport)}
-            </a>
-          </header>
+          ${this._headerHtml(status)}
           <main>
             <section class="banner" data-state="${escapeHtml(status.state)}" aria-live="polite">
               <h2>${escapeHtml(banner.title)}</h2>
@@ -1423,12 +1502,6 @@ class EzaiotPanel extends HTMLElement {
         </div>`;
     }
 
-    const supportLink = this.shadowRoot.querySelector(
-      '[data-role="support-link"]',
-    );
-    if (supportLink) {
-      supportLink.href = buildSupportMailto(status.links.support_email);
-    }
     const amazonLink = this.shadowRoot.querySelector(
       '[data-role="amazon-link"]',
     );
@@ -1689,18 +1762,7 @@ class EzaiotPanel extends HTMLElement {
 
   _deviceViewHtml(status) {
     const device = this._selectedDevice();
-    const header = `<header class="app-header">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">e</span>
-        <div>
-          <h1>${escapeHtml(STRINGS.appTitle)}</h1>
-          <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
-        </div>
-      </div>
-      <a class="support-link" data-role="support-link">
-        ${escapeHtml(STRINGS.emailSupport)}
-      </a>
-    </header>`;
+    const header = this._headerHtml(status);
 
     let content;
     if (!device) {
@@ -1773,6 +1835,94 @@ class EzaiotPanel extends HTMLElement {
           ${content}
         </main>
       </div>`;
+  }
+
+  _headerHtml(status, showSupport = true) {
+    const support = showSupport
+      ? `<button type="button" class="support-link" data-role="support-link" data-action="open-support">
+          ${escapeHtml(STRINGS.emailSupport)}
+        </button>`
+      : "";
+    return `<header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">e</span>
+        <div>
+          <h1>${escapeHtml(STRINGS.appTitle)}</h1>
+          <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
+        </div>
+      </div>
+      ${support}
+    </header>`;
+  }
+
+  _supportViewHtml(status) {
+    return `<style>${STYLES}</style>
+      <div class="page">
+        ${this._headerHtml(status, false)}
+        <main>
+          <div class="back-row">
+            <button type="button" class="btn btn--ghost" data-action="back-home">
+              ${escapeHtml(STRINGS.support.back)}
+            </button>
+          </div>
+          ${this._supportContentHtml(status)}
+        </main>
+      </div>`;
+  }
+
+  _supportContentHtml(status) {
+    const email = normalizeSupportEmail(status.links.support_email);
+    const mailto = buildSupportMailto(email);
+    const isAdmin = this._hass?.user?.is_admin === true;
+    const copyFeedback = this._emailCopyFeedback;
+    const copyState = copyFeedback
+      ? ` data-state="${copyFeedback.ok ? "ok" : "error"}"`
+      : "";
+    const copyText = copyFeedback ? escapeHtml(copyFeedback.text) : "";
+    const busy = this._diagnosticsBusy;
+    const feedback = this._diagnosticsFeedback
+      ? `<p class="notice notice--success" role="status" data-role="diagnostics-feedback">${escapeHtml(this._diagnosticsFeedback)}</p>`
+      : "";
+    const error = this._diagnosticsError
+      ? `<p class="notice notice--error" role="alert" data-role="diagnostics-error">${escapeHtml(this._diagnosticsError)}</p>`
+      : "";
+    const diagnosticsActions = isAdmin
+      ? `<div class="detail-actions">
+          <button type="button" class="btn btn--primary" data-action="download-diagnostics"${busy ? " disabled" : ""}>
+            ${escapeHtml(
+              busy
+                ? STRINGS.support.preparingDiagnostics
+                : STRINGS.support.downloadDiagnostics,
+            )}
+          </button>
+        </div>
+        ${feedback}
+        ${error}`
+      : `<p class="notice notice--info" data-role="diagnostics-admin-only">${escapeHtml(
+          STRINGS.support.diagnosticsAdminOnly,
+        )}</p>`;
+    return `<section class="device-page support-page" data-role="support-page" aria-labelledby="ezaiot-support-title">
+      <span class="step-pill">${escapeHtml(STRINGS.support.eyebrow)}</span>
+      <h2 class="device-page-title" id="ezaiot-support-title" data-role="support-title" tabindex="-1">
+        ${escapeHtml(STRINGS.support.title)}
+      </h2>
+      <p class="detail-body support-intro">${escapeHtml(STRINGS.support.intro)}</p>
+      <div class="support-contact">
+        <div class="info-label">${escapeHtml(STRINGS.support.emailLabel)}</div>
+        <a class="support-email" data-role="support-email" href="${escapeHtml(mailto)}">${escapeHtml(email)}</a>
+        <div class="support-actions">
+          <a class="btn btn--primary" data-role="write-email" href="${escapeHtml(mailto)}">${escapeHtml(STRINGS.support.writeEmail)}</a>
+          <button type="button" class="btn" data-action="copy-email">${escapeHtml(STRINGS.support.copyEmail)}</button>
+          <span class="copy-feedback" data-role="email-copy-feedback" role="status" aria-live="polite"${copyState}>${copyText}</span>
+        </div>
+        <p class="muted support-response">${escapeHtml(STRINGS.support.responseTime)}</p>
+      </div>
+      <div class="support-section">
+        <h3 class="support-section-title">${escapeHtml(STRINGS.support.diagnosticsTitle)}</h3>
+        <p class="detail-body">${escapeHtml(STRINGS.support.diagnosticsBody)}</p>
+        ${diagnosticsActions}
+      </div>
+    </section>`;
   }
 
   _tutorialHtml() {
@@ -1860,6 +2010,17 @@ class EzaiotPanel extends HTMLElement {
     root.querySelectorAll('[data-action="back-home"]').forEach((button) => {
       button.addEventListener("click", () => this._goHome());
     });
+    root.querySelectorAll('[data-action="open-support"]').forEach((button) => {
+      button.addEventListener("click", () => this._openSupport());
+    });
+    root.querySelectorAll('[data-action="copy-email"]').forEach((button) => {
+      button.addEventListener("click", () => this._copyEmail());
+    });
+    root
+      .querySelectorAll('[data-action="download-diagnostics"]')
+      .forEach((button) => {
+        button.addEventListener("click", () => this._downloadDiagnostics());
+      });
     const zhaLink = root.querySelector('[data-role="zha-link"]');
     if (zhaLink) {
       zhaLink.addEventListener("click", (event) =>
@@ -1919,6 +2080,22 @@ class EzaiotPanel extends HTMLElement {
       const section = root.querySelector('[data-role="devices-section"]');
       if (section && typeof section.focus === "function") {
         section.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (this._pendingFocus === "support-title") {
+      this._pendingFocus = null;
+      const title = root.querySelector('[data-role="support-title"]');
+      if (title && typeof title.focus === "function") {
+        title.focus();
+      }
+      return;
+    }
+    if (this._pendingFocus === "support-entry") {
+      this._pendingFocus = null;
+      const entry = root.querySelector('[data-action="open-support"]');
+      if (entry && typeof entry.focus === "function") {
+        entry.focus();
       }
       return;
     }
@@ -2000,10 +2177,139 @@ class EzaiotPanel extends HTMLElement {
     }, 3000);
   }
 
-  _fallbackCopy() {
+  async _copyEmail() {
+    const email = normalizeSupportEmail(this._status?.links?.support_email);
+    let copied = false;
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(email);
+        copied = true;
+      }
+    } catch (error) {
+      copied = false;
+    }
+    if (!copied) {
+      copied = this._fallbackCopy(email);
+    }
+    this._emailCopyFeedback = {
+      ok: copied,
+      text: copied
+        ? STRINGS.support.emailCopied
+        : STRINGS.support.emailCopyFailed,
+    };
+    if (this._view === "support" && this._status) {
+      this._render();
+    }
+    this._clearEmailCopyTimer();
+    this._emailCopyTimer = window.setTimeout(() => {
+      this._emailCopyTimer = null;
+      this._emailCopyFeedback = null;
+      if (this._view === "support" && this._status) {
+        this._render();
+      }
+    }, 3000);
+  }
+
+  async _downloadDiagnostics() {
+    if (
+      !this._hass ||
+      this._hass.user?.is_admin !== true ||
+      this._diagnosticsBusy
+    ) {
+      return;
+    }
+    if (this._hass.connected === false) {
+      this._connectionLost = true;
+      this._render();
+      return;
+    }
+    this._diagnosticsBusy = true;
+    this._diagnosticsError = null;
+    this._diagnosticsFeedback = null;
+    if (this._view === "support" && this._status) {
+      this._render();
+    }
+    try {
+      const payload = await this._hass.callWS({
+        type: DIAGNOSTICS_COMMAND,
+      });
+      const exportData = normalizeDiagnosticsResponse(payload);
+      if (!exportData) {
+        const invalid = new Error("Invalid diagnostics response");
+        invalid.code = "diagnostics_invalid_response";
+        throw invalid;
+      }
+      if (!this._triggerJsonDownload(exportData.filename, exportData.data)) {
+        const failed = new Error("Diagnostics download failed");
+        failed.code = "diagnostics_download_failed";
+        throw failed;
+      }
+      this._diagnosticsFeedback = STRINGS.support.diagnosticsDownloaded;
+    } catch (error) {
+      if (this._hass?.connected === false) {
+        this._connectionLost = true;
+      } else {
+        this._diagnosticsError = diagnosticsErrorMessage(error?.code);
+      }
+    } finally {
+      this._diagnosticsBusy = false;
+      if (this._view === "support" && this._status) {
+        this._render();
+      }
+    }
+  }
+
+  _triggerJsonDownload(filename, data) {
+    let url = null;
+    try {
+      const json = JSON.stringify(data, null, 2);
+      const urlApi = globalThis.URL;
+      if (
+        typeof json !== "string" ||
+        typeof Blob !== "function" ||
+        !urlApi ||
+        typeof urlApi.createObjectURL !== "function" ||
+        typeof document === "undefined"
+      ) {
+        return false;
+      }
+      const blob = new Blob([json], { type: "application/json" });
+      url = urlApi.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      if (!anchor || typeof anchor.click !== "function") {
+        return false;
+      }
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.rel = "noopener";
+      if (anchor.style) {
+        anchor.style.display = "none";
+      }
+      document.body?.appendChild?.(anchor);
+      anchor.click();
+      anchor.remove?.();
+      return true;
+    } catch (error) {
+      return false;
+    } finally {
+      if (url !== null && typeof globalThis.URL?.revokeObjectURL === "function") {
+        try {
+          globalThis.URL.revokeObjectURL(url);
+        } catch (error) {
+          // Ignore cleanup failures after a download was triggered.
+        }
+      }
+    }
+  }
+
+  _fallbackCopy(text = YAML_SNIPPET) {
     try {
       const area = document.createElement("textarea");
-      area.value = YAML_SNIPPET;
+      area.value = text;
       area.setAttribute("readonly", "");
       area.style.position = "fixed";
       area.style.top = "-1000px";
@@ -2024,6 +2330,13 @@ class EzaiotPanel extends HTMLElement {
     if (this._copyFeedbackTimer !== null) {
       window.clearTimeout(this._copyFeedbackTimer);
       this._copyFeedbackTimer = null;
+    }
+  }
+
+  _clearEmailCopyTimer() {
+    if (this._emailCopyTimer !== null) {
+      window.clearTimeout(this._emailCopyTimer);
+      this._emailCopyTimer = null;
     }
   }
 

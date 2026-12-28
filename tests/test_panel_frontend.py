@@ -17,6 +17,7 @@ def test_panel_imports_model_and_registers_element() -> None:
     assert "ezaiot/status" in MODEL_JS
     assert "ezaiot/recheck" in MODEL_JS
     assert "ezaiot/restart" in MODEL_JS
+    assert "ezaiot/download_diagnostics" in MODEL_JS
 
 
 def test_yaml_snippet_matches_prd() -> None:
@@ -126,3 +127,43 @@ def test_m2_restart_and_device_page_contracts_present() -> None:
     assert "restart_state_unavailable" in MODEL_JS
     assert "restart_failed" in MODEL_JS
     assert "scrollIntoView" in PANEL_JS
+
+
+def test_m4a_support_center_and_diagnostics_contracts() -> None:
+    """The support center keeps email actions and one admin export."""
+    for text in (
+        "Contact technical support",
+        "Having trouble identifying your device?",
+        "Write email",
+        "Copy email",
+        "Download diagnostics",
+        "Preparing diagnostics...",
+        "Diagnostics report downloaded.",
+        "Only administrators can download diagnostics.",
+        'data-action="open-support"',
+        'data-action="copy-email"',
+        'data-action="download-diagnostics"',
+        'data-role="support-title"',
+        'data-role="email-copy-feedback"',
+        "normalizeSupportEmail",
+    ):
+        assert text in PANEL_JS
+    for code in (
+        "diagnostics_failed",
+        "diagnostics_invalid_response",
+        "diagnostics_download_failed",
+        "unauthorized",
+    ):
+        assert code in MODEL_JS
+    assert "DIAGNOSTICS_COMMAND" in PANEL_JS
+    assert "is_admin === true" in PANEL_JS
+
+    support_start = PANEL_JS.index("  _supportViewHtml(status) {")
+    support_end = PANEL_JS.index("  _tutorialHtml() {", support_start)
+    support_section = PANEL_JS[support_start:support_end]
+    assert support_section.count('data-action="download-diagnostics"') == 1
+    assert "buildSupportMailto" in support_section
+    assert 'data-action="recheck"' not in support_section
+    assert "youtube" not in support_section.lower()
+    assert "user manual" not in support_section.lower()
+    assert "https://" not in support_section

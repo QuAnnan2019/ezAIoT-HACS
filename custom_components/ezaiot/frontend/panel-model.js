@@ -3,6 +3,7 @@
 export const STATUS_COMMAND = "ezaiot/status";
 export const RECHECK_COMMAND = "ezaiot/recheck";
 export const RESTART_COMMAND = "ezaiot/restart";
+export const DIAGNOSTICS_COMMAND = "ezaiot/download_diagnostics";
 export const YAML_SNIPPET =
   "zha:\n  custom_quirks_path: /config/zha_quirks/ezaiot/";
 export const EXPECTED_QUIRK_PATH = "/config/zha_quirks/ezaiot/";
@@ -46,6 +47,8 @@ const DIRECTORY_STATES = new Set([
 ]);
 const SOURCE_STATES = new Set(["not_configured", "ok", "error"]);
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DIAGNOSTICS_FILENAME_RE =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.json$/;
 const MAX_TIMESTAMP_LENGTH = 64;
 
 const ERROR_MESSAGES = Object.freeze({
@@ -77,6 +80,18 @@ const RESTART_ERROR_MESSAGES = Object.freeze({
     "again.",
   unauthorized: "Only administrators can restart Home Assistant.",
   unknown: "Unable to restart Home Assistant. Try again.",
+});
+
+const DIAGNOSTICS_ERROR_MESSAGES = Object.freeze({
+  diagnostics_failed:
+    "Home Assistant could not build the diagnostics report. Try again.",
+  unauthorized:
+    "Only administrators can download diagnostics.",
+  diagnostics_invalid_response:
+    "Home Assistant returned an unexpected diagnostics report.",
+  diagnostics_download_failed:
+    "The diagnostics report could not be downloaded. Try again.",
+  unknown: "Unable to download diagnostics. Try again.",
 });
 
 export function escapeHtml(value) {
@@ -116,6 +131,48 @@ export function restartErrorMessage(code) {
     return RESTART_ERROR_MESSAGES[code];
   }
   return RESTART_ERROR_MESSAGES.unknown;
+}
+
+export function diagnosticsErrorMessage(code) {
+  if (
+    typeof code === "string" &&
+    Object.hasOwn(DIAGNOSTICS_ERROR_MESSAGES, code)
+  ) {
+    return DIAGNOSTICS_ERROR_MESSAGES[code];
+  }
+  return DIAGNOSTICS_ERROR_MESSAGES.unknown;
+}
+
+export function normalizeDiagnosticsFilename(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.includes("..") ||
+    !DIAGNOSTICS_FILENAME_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function normalizeDiagnosticsResponse(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+  const filename = normalizeDiagnosticsFilename(payload.filename);
+  const data = payload.data;
+  if (
+    !filename ||
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data)
+  ) {
+    return null;
+  }
+  return { filename, data };
 }
 
 export function normalizeDeviceId(value) {

@@ -705,3 +705,359 @@ test("polling timer starts once on connect and stops on disconnect", () => {
   panel.disconnectedCallback();
   assert.equal(activeIntervals, before);
 });
+
+async function withDownloadStubs(run) {
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const originalCreateElement = globalThis.document.createElement;
+  const stubs = {
+    blobs: [],
+    urls: [],
+    revoked: [],
+    anchors: [],
+    clicks: 0,
+  };
+  URL.createObjectURL = (blob) => {
+    const url = "blob:ezaiot-diagnostics-" + (stubs.urls.length + 1);
+    stubs.blobs.push(blob);
+    stubs.urls.push(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url) => {
+    stubs.revoked.push(url);
+  };
+  globalThis.document.createElement = (tag) => {
+    const anchor = {
+      tag,
+      style: {},
+      href: "",
+      download: "",
+      rel: "",
+      click() {
+        stubs.clicks += 1;
+      },
+      remove() {},
+    };
+    stubs.anchors.push(anchor);
+    return anchor;
+  };
+  try {
+    await run(stubs);
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    globalThis.document.createElement = originalCreateElement;
+  }
+}
+
+async function withClipboard(writeText, run) {
+  const previous = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+  Object.defineProperty(globalThis, "navigator", {
+    value: { clipboard: { writeText } },
+    configurable: true,
+  });
+  try {
+    await run();
+  } finally {
+    if (previous) {
+      Object.defineProperty(globalThis, "navigator", previous);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+}
+
+test("support entry opens the support center and returns to the guide", async () => {
+  const panel = new EzaiotPanel();
+  panel._hass = adminHass(async () => step3Payload());
+  await panel._loadStatus();
+
+  const homeHtml = panel.shadowRoot.innerHTML;
+  assert.ok(homeHtml.includes('data-action="open-support"'));
+  assert.ok(homeHtml.includes("Email support"));
+
+  panel._openSupport();
+  assert.equal(panel._view, "support");
+  const supportHtml = panel.shadowRoot.innerHTML;
+  assert.ok(supportHtml.includes("Contact technical support"));
+  assert.ok(supportHtml.includes("Having trouble identifying your device?"));
+  assert.ok(supportHtml.includes("support@ezaiot.com"));
+  assert.ok(supportHtml.includes('href="mailto:support@ezaiot.com"'));
+  assert.ok(supportHtml.includes("Write email"));
+  assert.ok(supportHtml.includes("Copy email"));
+  assert.ok(supportHtml.includes("(placeholder)"));
+  assert.ok(supportHtml.includes("Download diagnostics"));
+  assert.equal(
+    supportHtml.match(/data-action="download-diagnostics"/g)?.length,
+    1,
+  );
+  assert.equal(supportHtml.includes('data-action="recheck"'), false);
+  assert.equal(supportHtml.includes('data-action="restart"'), false);
+  assert.ok(supportHtml.includes('data-action="back-home"'));
+  assert.equal(
+    /youtube|user manual|documentation/i.test(supportHtml),
+    false,
+  );
+
+  panel._goHome();
+  assert.equal(panel._view, "home");
+  const backHtml = panel.shadowRoot.innerHTML;
+  assert.ok(backHtml.includes('data-action="restart"'));
+  assert.ok(backHtml.includes('data-action="open-support"'));
+});
+
+test("copy email copies the address and shows feedback", async () => {
+  const copied = [];
+  await withClipboard(
+    async (text) => {
+      copied.push(text);
+    },
+    async () => {
+      const panel = new EzaiotPanel();
+      panel._hass = adminHass(async () => basePayload());
+      await panel._loadStatus();
+      panel._openSupport();
+
+      await panel._copyEmail();
+
+      assert.deepEqual(copied, ["support@ezaiot.com"]);
+      const html = panel.shadowRoot.innerHTML;
+      assert.ok(html.includes("Email address copied to clipboard."));
+      assert.ok(html.includes('data-role="email-copy-feedback"'));
+      assert.ok(html.includes('data-state="ok"'));
+    },
+  );
+});
+
+test("copy email failure shows a manual fallback hint", async () => {
+  await withClipboard(
+    async () => {
+      throw new Error("clipboard blocked");
+    },
+    async () => {
+      const panel = new EzaiotPanel();
+      panel._hass = adminHass(async () => basePayload());
+      await panel._loadStatus();
+      panel._openSupport();
+
+      await panel._copyEmail();
+
+      const html = panel.shadowRoot.innerHTML;
+      assert.ok(
+        html.includes(
+          "Could not copy the email address. Select it and copy it manually.",
+        ),
+      );
+      assert.ok(html.includes('data-state="error"'));
+    },
+  );
+});
+
+test("non-administrators cannot download diagnostics", async () => {
+  const calls = [];
+  const panel = new EzaiotPanel();
+  panel._hass = {
+    connected: true,
+    user: { is_admin: false },
+    callWS: async ({ type }) => {
+      calls.push(type);
+      return basePayload();
+    },
+  };
+  await panel._loadStatus();
+  panel._openSupport();
+
+  const html = panel.shadowRoot.innerHTML;
+  assert.equal(html.includes('data-action="download-diagnostics"'), false);
+  assert.ok(html.includes("Only administrators can download diagnostics."));
+
+  await panel._downloadDiagnostics();
+  assert.deepEqual(calls, ["ezaiot/status"]);
+  assert.equal(panel._diagnosticsBusy, false);
+});
+
+test("administrators download the diagnostics JSON", async () => {
+  await withDownloadStubs(async (stubs) => {
+    const calls = [];
+    let resolveExport;
+    const exportPromise = new Promise((resolve) => {
+      resolveExport = resolve;
+    });
+    const panel = new EzaiotPanel();
+    panel._hass = adminHass(async (message) => {
+      calls.push(message);
+      if (message.type === "ezaiot/download_diagnostics") {
+        return exportPromise;
+      }
+      return basePayload();
+    });
+    await panel._loadStatus();
+    panel._openSupport();
+
+    const pending = panel._downloadDiagnostics();
+    assert.equal(panel._diagnosticsBusy, true);
+    const busyHtml = panel.shadowRoot.innerHTML;
+    assert.ok(busyHtml.includes("Preparing diagnostics..."));
+    assert.ok(
+      busyHtml.includes('data-action="download-diagnostics" disabled'),
+    );
+    await panel._downloadDiagnostics();
+    assert.equal(calls.length, 2);
+
+    resolveExport({
+      filename: "ezaiot-diagnostics-20261228-120000.json",
+      data: {
+        integration_version: "0.1.0",
+        marker: "diagnostic-payload-marker",
+      },
+    });
+    await pending;
+
+    assert.deepEqual(calls, [
+      { type: "ezaiot/status" },
+      { type: "ezaiot/download_diagnostics" },
+    ]);
+    assert.equal(stubs.clicks, 1);
+    assert.equal(stubs.anchors.length, 1);
+    assert.equal(
+      stubs.anchors[0].download,
+      "ezaiot-diagnostics-20261228-120000.json",
+    );
+    assert.equal(stubs.anchors[0].href, "blob:ezaiot-diagnostics-1");
+    assert.equal(stubs.anchors[0].rel, "noopener");
+    assert.equal(stubs.blobs.length, 1);
+    assert.equal(stubs.blobs[0] instanceof Blob, true);
+    assert.equal(stubs.blobs[0].type, "application/json");
+    assert.deepEqual(JSON.parse(await stubs.blobs[0].text()), {
+      integration_version: "0.1.0",
+      marker: "diagnostic-payload-marker",
+    });
+    assert.deepEqual(stubs.revoked, ["blob:ezaiot-diagnostics-1"]);
+    assert.equal(panel._diagnosticsBusy, false);
+    assert.equal(panel._diagnosticsError, null);
+    const html = panel.shadowRoot.innerHTML;
+    assert.ok(html.includes("Diagnostics report downloaded."));
+    assert.equal(html.includes("diagnostic-payload-marker"), false);
+    assert.equal(
+      html.includes('data-action="download-diagnostics" disabled'),
+      false,
+    );
+  });
+});
+
+test("invalid diagnostics responses never trigger a download", async () => {
+  await withDownloadStubs(async (stubs) => {
+    const responses = [
+      { filename: "../evil.json", data: { ok: true } },
+      { filename: "-bad.json", data: { ok: true } },
+      { filename: "ezaiot-diagnostics-20261228-120000.json", data: [1] },
+      { filename: "ezaiot-diagnostics-20261228-120000.json" },
+      null,
+    ];
+    for (const response of responses) {
+      const panel = new EzaiotPanel();
+      panel._hass = adminHass(async ({ type }) =>
+        type === "ezaiot/download_diagnostics" ? response : basePayload(),
+      );
+      await panel._loadStatus();
+      panel._openSupport();
+      await panel._downloadDiagnostics();
+
+      assert.equal(stubs.clicks, 0);
+      assert.equal(stubs.blobs.length, 0);
+      assert.equal(stubs.revoked.length, 0);
+      assert.equal(panel._diagnosticsBusy, false);
+      assert.equal(
+        panel._diagnosticsError,
+        "Home Assistant returned an unexpected diagnostics report.",
+      );
+      const html = panel.shadowRoot.innerHTML;
+      assert.ok(
+        html.includes(
+          "Home Assistant returned an unexpected diagnostics report.",
+        ),
+      );
+      assert.equal(
+        html.includes('data-action="download-diagnostics" disabled'),
+        false,
+      );
+    }
+  });
+});
+
+test("diagnostics failures show messages and allow another attempt", async () => {
+  await withDownloadStubs(async (stubs) => {
+    let fail = true;
+    const panel = new EzaiotPanel();
+    panel._hass = adminHass(async ({ type }) => {
+      if (type === "ezaiot/download_diagnostics") {
+        if (fail) {
+          const error = new Error("boom");
+          error.code = "diagnostics_failed";
+          throw error;
+        }
+        return {
+          filename: "ezaiot-diagnostics-20261228-120000.json",
+          data: { integration_version: "0.1.0" },
+        };
+      }
+      return basePayload();
+    });
+    await panel._loadStatus();
+    panel._openSupport();
+
+    await panel._downloadDiagnostics();
+    assert.equal(stubs.clicks, 0);
+    const failure = "Home Assistant could not build the diagnostics report. Try again.";
+    assert.equal(panel._diagnosticsError, failure);
+    let html = panel.shadowRoot.innerHTML;
+    assert.ok(html.includes(failure));
+    assert.equal(
+      html.includes('data-action="download-diagnostics" disabled'),
+      false,
+    );
+
+    fail = false;
+    await panel._downloadDiagnostics();
+    assert.equal(stubs.clicks, 1);
+    assert.equal(panel._diagnosticsError, null);
+    html = panel.shadowRoot.innerHTML;
+    assert.equal(html.includes(failure), false);
+    assert.ok(html.includes("Diagnostics report downloaded."));
+  });
+});
+
+test("a failed browser download reports an error", async () => {
+  await withDownloadStubs(async (stubs) => {
+    URL.createObjectURL = () => {
+      throw new Error("blob blocked");
+    };
+    const panel = new EzaiotPanel();
+    panel._hass = adminHass(async ({ type }) =>
+      type === "ezaiot/download_diagnostics"
+        ? {
+            filename: "ezaiot-diagnostics-20261228-120000.json",
+            data: { integration_version: "0.1.0" },
+          }
+        : basePayload(),
+    );
+    await panel._loadStatus();
+    panel._openSupport();
+    await panel._downloadDiagnostics();
+
+    assert.equal(stubs.clicks, 0);
+    assert.equal(panel._diagnosticsBusy, false);
+    assert.equal(
+      panel._diagnosticsError,
+      "The diagnostics report could not be downloaded. Try again.",
+    );
+    assert.ok(
+      panel.shadowRoot.innerHTML.includes(
+        "The diagnostics report could not be downloaded. Try again.",
+      ),
+    );
+  });
+});
