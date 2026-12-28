@@ -16,7 +16,8 @@ from a sidebar panel, with independent Quirk updates and a support entry.
 
 - Home Assistant 2026.11 or newer
 - Python 3.14 for development
-- Node.js (to syntax-check the panel JavaScript and run its built-in tests)
+- Node.js 22 or newer (to syntax-check the panel JavaScript and run its
+  built-in tests)
 
 ## Repository layout
 
@@ -51,6 +52,7 @@ Run the checks:
 .venv/bin/python -m ruff check custom_components tests
 .venv/bin/python -m pytest
 node --check custom_components/ezaiot/frontend/ezaiot-panel.js
+node --check custom_components/ezaiot/frontend/panel-model.js
 node --test tests/js
 ```
 
