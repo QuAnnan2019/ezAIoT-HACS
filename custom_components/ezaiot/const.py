@@ -19,3 +19,9 @@ PANEL_ICON: Final = "mdi:zigbee"
 PANEL_MODULE_URL: Final = (
     f"/ezaiot-panel/ezaiot-panel.js?v={INTEGRATION_VERSION}"
 )
+
+MANAGED_QUIRK_DIRNAME: Final = "zha_quirks"
+MANAGED_QUIRK_SUBDIRNAME: Final = "ezaiot"
+MANIFEST_FILENAME: Final = ".ezaiot-manifest.json"
+MAX_QUIRK_FILES: Final = 32
+MAX_QUIRK_FILE_BYTES: Final = 512 * 1024
