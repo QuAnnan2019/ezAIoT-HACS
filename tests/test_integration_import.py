@@ -1,16 +1,8 @@
-"""Import smoke tests against the installed Home Assistant version.
-
-Skipped when Home Assistant is not installed (the default CI test
-environment only installs pytest and ruff).
-"""
+"""Import smoke tests against the installed Home Assistant version."""
 
 from __future__ import annotations
 
 import importlib
-
-import pytest
-
-pytest.importorskip("homeassistant")
 
 INTEGRATION_MODULES = (
     "custom_components.ezaiot",
