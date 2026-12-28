@@ -15,6 +15,7 @@ DATA_WEBSOCKET_REGISTERED: Final = "ezaiot_websocket_registered"
 DATA_QUIRK_SOURCE_STATUS: Final = "ezaiot_quirk_source_status"
 DATA_RESTART_MANAGER: Final = "ezaiot_restart_manager"
 DATA_RESTART_STATE: Final = "ezaiot_restart_state"
+DATA_QUIRK_UPDATE_UNSUB: Final = "ezaiot_quirk_update_unsub"
 
 PANEL_URL_PATH: Final = "ezaiot"
 PANEL_COMPONENT_NAME: Final = "ezaiot-panel"
@@ -46,3 +47,4 @@ RELEASE_MAX_NOTES_LENGTH: Final = 1024
 RELEASE_MAX_SUPPORTED_DEVICES: Final = 256
 RELEASE_MAX_ASSETS: Final = 64
 RELEASE_REQUEST_TIMEOUT_SECONDS: Final = 30
+QUIRK_UPDATE_CHECK_INTERVAL_HOURS: Final = 6

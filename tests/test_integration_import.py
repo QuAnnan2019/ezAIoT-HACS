@@ -17,6 +17,7 @@ INTEGRATION_MODULES = (
     "custom_components.ezaiot.quirk_release_client",
     "custom_components.ezaiot.quirk_runtime",
     "custom_components.ezaiot.quirk_source",
+    "custom_components.ezaiot.quirk_update",
     "custom_components.ezaiot.restart_manager",
     "custom_components.ezaiot.state_machine",
     "custom_components.ezaiot.yaml_status",
