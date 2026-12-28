@@ -9,6 +9,7 @@ INTEGRATION_MODULES = (
     "custom_components.ezaiot.config_flow",
     "custom_components.ezaiot.const",
     "custom_components.ezaiot.device_status",
+    "custom_components.ezaiot.diagnostics",
     "custom_components.ezaiot.managed_quirks",
     "custom_components.ezaiot.panel",
     "custom_components.ezaiot.panel_status",

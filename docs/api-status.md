@@ -1,6 +1,6 @@
-# ezAIoT 面板状态与重启接口（M1 / M2 / M3）
+# ezAIoT 面板状态、重启与诊断接口（M1 / M2 / M3 / M4a）
 
-本文档锁定 `ezaiot/status`、`ezaiot/recheck` 与 `ezaiot/restart` 的请求/返回结构，作为后端与侧栏面板之间的契约。字段变更须同步更新后端、测试、前端与本文档。
+本文档锁定 `ezaiot/status`、`ezaiot/recheck`、`ezaiot/restart` 与 `ezaiot/download_diagnostics` 的请求/返回结构，作为后端与侧栏面板之间的契约。字段变更须同步更新后端、测试、前端与本文档。诊断导出结构见 [支持中心与诊断导出契约](diagnostics.md)。
 
 M3 的 Quirk 独立 Release、文件校验、备份回滚、周期检查与原生 Update 实体见 [Quirk 独立 Release 与 Update 实体契约](quirk-release.md)。M3 不改变 `ezaiot/status` 的返回字段。
 
@@ -11,8 +11,9 @@ M3 的 Quirk 独立 Release、文件校验、备份回滚、周期检查与原�
 | `ezaiot/status` | 已登录用户（只读） | 实时计算并返回当前状态 |
 | `ezaiot/recheck` | 已登录用户（只读） | 与 `ezaiot/status` 相同，用于引导卡内的“重新检查”按钮 |
 | `ezaiot/restart` | 管理员 | 持久化重启请求并调用 `homeassistant.restart`；返回 `{"restart": {...}}` 或错误；重复请求幂等 |
+| `ezaiot/download_diagnostics` | 管理员 | 返回脱敏诊断导出 `{"filename": ..., "data": {...}}`；构建失败返回 `diagnostics_failed` |
 
-诊断导出由后续里程碑提供并校验管理员权限。Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限由 HA 的 Update 平台校验；当前没有独立的 `ezaiot/install_quirk_release` WebSocket 命令。
+Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限由 HA 的 Update 平台校验；当前没有独立的 `ezaiot/install_quirk_release` WebSocket 命令。
 
 ## 返回结构
 
@@ -146,3 +147,10 @@ M3 的 Quirk 独立 Release、文件校验、备份回滚、周期检查与原�
 - ZHA 设备注册表 identifiers 中 IEEE 的格式（`("zha", "<ieee>")`）依据 HA 2026.11.2 `zha` 组件源码核对；尚未在真实 HA 实例与真机上联调。
 - 自报到内存注册表与设备注册表的关联已在单元测试中使用夹具验证，真机联调留待测试环境接入；Quirk 文件如何上报见 `docs/quirk-self-report.md`。
 - `homeassistant.restart` 在真实 HA 2026.11.2 / HAOS 上的断连、回连时序与多管理员并发尚未真机验证；当前仅有源码依据与 mock 测试。
+
+## M4a 支持中心与诊断导出
+
+- `ezaiot/download_diagnostics` 已按 `docs/diagnostics.md` 接入：管理员可获取含时间戳的脱敏诊断导出，非管理员被拒绝。
+- 脱敏导出只输出版本、Quirk 状态与受管文件名、设备摘要（IEEE 仅哈希、端点簇 ID）与问题代码；不含设备名、IEEE 原文、设备/实体 ID、令牌、原始属性或私有路径。
+- ZHA 端点摘要依赖 ZHA/zigpy 内部对象，读取集中在 `diagnostics.py` 的适配函数；任何异常降级为 `zha_endpoints_unavailable`。真实 HA 与真机联调尚未执行。
+- 成功页（08）、索评规则、多语言与回复时效定稿不在 M4a 范围内，仍未实现。

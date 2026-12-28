@@ -51,6 +51,10 @@ def test_websocket_commands_are_declared_with_expected_types() -> None:
     assert websocket.websocket_status._ws_command == "ezaiot/status"
     assert websocket.websocket_recheck._ws_command == "ezaiot/recheck"
     assert websocket.websocket_restart._ws_command == "ezaiot/restart"
+    assert (
+        websocket.websocket_download_diagnostics._ws_command
+        == "ezaiot/download_diagnostics"
+    )
 
 
 def test_register_websocket_commands_is_idempotent(monkeypatch) -> None:
@@ -70,6 +74,7 @@ def test_register_websocket_commands_is_idempotent(monkeypatch) -> None:
         websocket.websocket_status,
         websocket.websocket_recheck,
         websocket.websocket_restart,
+        websocket.websocket_download_diagnostics,
     ]
 
 
@@ -188,3 +193,83 @@ def test_restart_command_reports_unavailable_without_manager() -> None:
     connection.send_error.assert_called_once_with(
         11, "restart_unavailable", "Restart is not available"
     )
+
+
+def test_download_diagnostics_requires_admin() -> None:
+    """Non-admin and unauthenticated connections cannot export diagnostics."""
+    msg = {"id": 20, "type": "ezaiot/download_diagnostics"}
+    for user in (None, SimpleNamespace(is_admin=False)):
+        connection = SimpleNamespace(
+            user=user,
+            send_result=Mock(),
+            send_error=Mock(),
+        )
+        with pytest.raises(Unauthorized):
+            websocket.websocket_download_diagnostics(
+                SimpleNamespace(data={}),
+                connection,
+                msg,
+            )
+        connection.send_result.assert_not_called()
+        connection.send_error.assert_not_called()
+
+
+def test_download_diagnostics_returns_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Administrators receive the redacted filename and data payload."""
+    export = {
+        "filename": "ezaiot-diagnostics-20261228-123456.json",
+        "data": {"integration_version": "0.1.0"},
+    }
+    seen: list[object] = []
+
+    async def fake_export(hass: object) -> dict[str, object]:
+        seen.append(hass)
+        return export
+
+    monkeypatch.setattr(
+        websocket, "async_build_diagnostics_export", fake_export
+    )
+    hass = SimpleNamespace(data={})
+    connection = _admin_connection()
+
+    asyncio.run(
+        websocket.websocket_download_diagnostics.__wrapped__.__wrapped__(
+            hass,
+            connection,
+            {"id": 21, "type": "ezaiot/download_diagnostics"},
+        )
+    )
+
+    assert seen == [hass]
+    connection.send_result.assert_called_once_with(21, export)
+    connection.send_error.assert_not_called()
+
+
+def test_download_diagnostics_reports_build_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Build failures return a generic error without internal details."""
+
+    async def broken_export(hass: object) -> dict[str, object]:
+        raise RuntimeError("secret /config/.storage/private")
+
+    monkeypatch.setattr(
+        websocket, "async_build_diagnostics_export", broken_export
+    )
+    connection = _admin_connection()
+
+    asyncio.run(
+        websocket.websocket_download_diagnostics.__wrapped__.__wrapped__(
+            SimpleNamespace(data={}),
+            connection,
+            {"id": 22, "type": "ezaiot/download_diagnostics"},
+        )
+    )
+
+    connection.send_error.assert_called_once_with(
+        22, "diagnostics_failed", "Unable to build diagnostics"
+    )
+    connection.send_result.assert_not_called()
+    assert "secret" not in str(connection.send_error.call_args)
