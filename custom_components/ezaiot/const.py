@@ -32,3 +32,17 @@ EXPECTED_QUIRK_PATH: Final = "/config/zha_quirks/ezaiot/"
 MAX_QUIRK_FILES: Final = 32
 MAX_QUIRK_FILE_BYTES: Final = 512 * 1024
 SUPPORT_EMAIL: Final = "support@ezaiot.com"
+
+# Independent Quirk Release source. Leave empty until the release repository
+# is provided; empty means the source is reported as not configured.
+QUIRK_RELEASE_REPOSITORY: Final = ""
+RELEASE_MANIFEST_NAME: Final = "ezaiot-quirks-manifest-v1.json"
+RELEASE_PACKAGE_PREFIX: Final = "ezaiot-zha-managed-quirks-v"
+RELEASE_MANIFEST_VERSION: Final = 1
+RELEASE_MAX_MANIFEST_BYTES: Final = 64 * 1024
+RELEASE_MAX_PACKAGE_BYTES: Final = 2 * 1024 * 1024
+RELEASE_MAX_METADATA_BYTES: Final = 256 * 1024
+RELEASE_MAX_NOTES_LENGTH: Final = 1024
+RELEASE_MAX_SUPPORTED_DEVICES: Final = 256
+RELEASE_MAX_ASSETS: Final = 64
+RELEASE_REQUEST_TIMEOUT_SECONDS: Final = 30

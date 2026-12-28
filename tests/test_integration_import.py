@@ -13,6 +13,8 @@ INTEGRATION_MODULES = (
     "custom_components.ezaiot.panel",
     "custom_components.ezaiot.panel_status",
     "custom_components.ezaiot.quirk_lifecycle",
+    "custom_components.ezaiot.quirk_release",
+    "custom_components.ezaiot.quirk_release_client",
     "custom_components.ezaiot.quirk_runtime",
     "custom_components.ezaiot.quirk_source",
     "custom_components.ezaiot.restart_manager",

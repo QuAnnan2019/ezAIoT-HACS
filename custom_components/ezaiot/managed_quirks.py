@@ -105,13 +105,15 @@ def ensure_managed_directory(config_dir: Path) -> DirectoryStatus:
     return DirectoryStatus.READY
 
 
-def _validate_version(value: object) -> str:
+def validate_version(value: object) -> str:
+    """Validate a strict three-part release version."""
     if not isinstance(value, str) or _VERSION_RE.fullmatch(value) is None:
         raise QuirkDeploymentError("invalid_quirk_version")
     return value
 
 
-def _validate_filename(value: object) -> str:
+def validate_filename(value: object) -> str:
+    """Validate a single safe top-level Python Quirk filename."""
     if (
         not isinstance(value, str)
         or _SAFE_FILENAME_RE.fullmatch(value) is None
@@ -119,6 +121,14 @@ def _validate_filename(value: object) -> str:
     ):
         raise QuirkDeploymentError("invalid_quirk_filename")
     return value
+
+
+def _validate_version(value: object) -> str:
+    return validate_version(value)
+
+
+def _validate_filename(value: object) -> str:
+    return validate_filename(value)
 
 
 def _validate_package(
