@@ -13,6 +13,8 @@ DATA_PANEL_STATIC_REGISTERED: Final = "ezaiot_panel_static_registered"
 DATA_PANEL_REGISTERED: Final = "ezaiot_panel_registered"
 DATA_WEBSOCKET_REGISTERED: Final = "ezaiot_websocket_registered"
 DATA_QUIRK_SOURCE_STATUS: Final = "ezaiot_quirk_source_status"
+DATA_RESTART_MANAGER: Final = "ezaiot_restart_manager"
+DATA_RESTART_STATE: Final = "ezaiot_restart_state"
 
 PANEL_URL_PATH: Final = "ezaiot"
 PANEL_COMPONENT_NAME: Final = "ezaiot-panel"
