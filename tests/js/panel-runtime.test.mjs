@@ -134,6 +134,48 @@ test("new panel shows loading until hass arrives", () => {
   assert.equal(html.includes("Unable to load ezAIoT status"), false);
 });
 
+test("hass.language changes re-render the panel", () => {
+  const panel = new EzaiotPanel();
+  const originalRender = panel._render.bind(panel);
+  let renders = 0;
+  panel._render = () => {
+    renders += 1;
+    originalRender();
+  };
+
+  panel.hass = { connected: false, language: "en" };
+  assert.equal(renders, 1);
+  assert.equal(panel._language, "en");
+
+  panel.hass = { connected: false, language: "en-GB" };
+  assert.equal(renders, 2);
+  assert.equal(panel._language, "en");
+  assert.equal(panel._languageTag, "en-gb");
+  assert.ok(
+    panel.shadowRoot.innerHTML.includes("Connection to Home Assistant lost"),
+  );
+
+  panel.hass = { connected: false, language: "en-GB" };
+  assert.equal(renders, 2);
+});
+
+test("unknown hass languages fall back to English", async () => {
+  const panel = new EzaiotPanel();
+  panel.hass = {
+    connected: true,
+    language: "fr-FR",
+    callWS: async () => basePayload(),
+  };
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(panel._language, "en");
+  assert.ok(
+    panel.shadowRoot.innerHTML.includes(
+      "Add the ZHA configuration to configuration.yaml",
+    ),
+  );
+});
+
 test("step 2 renders YAML guidance, one recheck and pending devices", async () => {
   const panel = new EzaiotPanel();
   panel._hass = {

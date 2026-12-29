@@ -61,6 +61,8 @@ Run the checks that CI runs:
 .venv/bin/python -m pytest
 node --check custom_components/ezaiot/frontend/ezaiot-panel.js
 node --check custom_components/ezaiot/frontend/panel-model.js
+node --check custom_components/ezaiot/frontend/i18n.js
+node --check custom_components/ezaiot/frontend/translations/en.js
 node --test tests/js
 ```
 

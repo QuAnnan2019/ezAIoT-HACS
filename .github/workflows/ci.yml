@@ -39,8 +39,7 @@ jobs:
           python -m json.tool custom_components/ezaiot/translations/en.json > /dev/null
       - name: Check panel JavaScript
         run: |
-          node --check custom_components/ezaiot/frontend/ezaiot-panel.js
-          node --check custom_components/ezaiot/frontend/panel-model.js
+          find custom_components/ezaiot/frontend -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Run panel JavaScript tests
         run: node --test tests/js
       - name: Check whitespace

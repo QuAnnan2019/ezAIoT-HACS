@@ -22,225 +22,12 @@ import {
   releaseErrorMessage,
   restartErrorMessage,
 } from "./panel-model.js";
-
-const STRINGS = Object.freeze({
-  appTitle: "ezAIoT",
-  subtitle: "Home Assistant integration",
-  version: (version) => "Version " + version,
-  emailSupport: "Email support",
-  retry: "Retry",
-  recheck: "Recheck",
-  rechecking: "Checking...",
-  loading: "Loading integration status...",
-  loadErrorTitle: "Unable to load ezAIoT status",
-  loadErrorBody: "Check the connection to Home Assistant and try again.",
-  invalidResponse:
-    "Received an unexpected status response from Home Assistant.",
-  connectionLostTitle: "Connection to Home Assistant lost",
-  connectionLostBody:
-    "Waiting for the connection to return. Retry when you are back online.",
-  stepsHeading: "Setup steps",
-  stepLabels: {
-    release_quirks: "Release Quirk files",
-    configure_yaml: "Add ZHA configuration",
-    restart: "Restart Home Assistant",
-    reconfigure: "Reconfigure devices",
-  },
-  stepStateLabels: {
-    done: "Done",
-    todo: "To do",
-    error: "Needs attention",
-  },
-  currentStep: (number) => "Step " + number + " of 4",
-  banners: {
-    scenarioA: {
-      title: "Ready to pair an ezAIoT device",
-      subtitle:
-        "No ezAIoT devices found yet. Finish the ZHA configuration and " +
-        "restart Home Assistant, then add a device in ZHA.",
-    },
-    scenarioARestart: {
-      title: "Ready to pair an ezAIoT device",
-      subtitle:
-        "Restart Home Assistant to load the ZHA configuration, then add a " +
-        "device in ZHA.",
-    },
-    step2: (count) => ({
-      title: "Configure ZHA for your ezAIoT devices",
-      subtitle:
-        count +
-        " ezAIoT " +
-        (count === 1 ? "device" : "devices") +
-        " detected. Add the ZHA configuration to configuration.yaml.",
-    }),
-    error: {
-      title: "Quirk files are not ready",
-      subtitle: "Resolve the issue below, then recheck.",
-    },
-    step3: {
-      title: "Restart Home Assistant to apply the Quirk configuration",
-      subtitle:
-        "Your ZHA configuration is saved. Restart Home Assistant to load " +
-        "the Quirk files.",
-    },
-    step4: {
-      title: "Restart complete. You can reconfigure your devices now.",
-      subtitle:
-        "Click Reconfigure in the compatible device list below.",
-    },
-  },
-  yamlCard: {
-    title: "Add the ZHA configuration to configuration.yaml",
-    description:
-      "Add this ZHA block to your configuration.yaml. ezAIoT never changes " +
-      "this file for you.",
-    copyYaml: "Copy YAML",
-    copied: "Copied to clipboard.",
-    copyFailed:
-      "Could not copy automatically. Select the YAML above and copy it " +
-      "manually.",
-    howTo: "How to edit configuration.yaml?",
-    autoDetect: "Checking automatically · Jumps to step 3 after saving",
-    yamlMissing: "No ZHA custom Quirk path found yet.",
-    yamlMismatch: (path) =>
-      "The configured path does not point to " +
-      path +
-      ". Update it in configuration.yaml and recheck.",
-    yamlUnreadable:
-      "configuration.yaml could not be read. Fix the YAML syntax, save, " +
-      "and recheck.",
-    yamlConfigured:
-      "ZHA configuration detected. The guide continues automatically " +
-      "after checking.",
-    releaseProblem: "Quirk files have not been released yet:",
-  },
-  errorCard: {
-    title: "Quirk files are not ready",
-    hint: "After fixing the problem, click Recheck to run the checks again.",
-  },
-  step3: {
-    title: "Restart Home Assistant to apply the Quirk configuration",
-    body:
-      "Restart Home Assistant after saving configuration.yaml. After the " +
-      "restart, the guide checks whether the Quirk is loaded for your " +
-      "devices.",
-    onlyCoreNote:
-      "Only Home Assistant Core will restart. The host will not reboot.",
-    restart: "Restart Home Assistant",
-    restarting: "Restarting Home Assistant...",
-    adminOnly:
-      "Only administrators can restart Home Assistant. Ask an " +
-      "administrator to continue.",
-    requested:
-      "A restart has been requested. Waiting for Home Assistant to come " +
-      "back.",
-    statusInProgress: "Restarting Home Assistant...",
-  },
-  step4: {
-    title: "Restart complete. You can reconfigure your devices now.",
-    body:
-      "Click Reconfigure in the compatible device list below to open a " +
-      "device. Then continue on the ZHA device page.",
-    goToDevices: "Go to devices",
-  },
-  restartWaiting: {
-    title: "Restarting Home Assistant",
-    body:
-      "Waiting for Home Assistant to come back. Keep this page open; the " +
-      "guide will continue automatically once the connection returns.",
-  },
-  devices: {
-    heading: "Compatible devices",
-    emptySubtitle: "No ezAIoT devices paired yet",
-    emptyTitle: "No paired ezAIoT devices yet",
-    pairedCount: (count) =>
-      count + " paired " + (count === 1 ? "device" : "devices"),
-    pending: "Pending configuration",
-    ready: "Ready",
-    noDevices: "No compatible devices found.",
-    hasDeviceTitle: "Already have a device?",
-    hasDeviceBody:
-      "Complete the ZHA configuration above and restart Home Assistant, " +
-      "then add the device in ZHA.",
-    noDeviceTitle: "No device yet?",
-    noDeviceBody: "View ezAIoT-compatible products on Amazon.",
-    amazonLink: "View compatible products on Amazon ↗",
-    reconfigure: "Reconfigure →",
-  },
-  devicePage: {
-    back: "← Back",
-    eyebrow: "Device",
-    detailsHeading: "Device details",
-    manufacturer: "Manufacturer",
-    model: "Model",
-    entities: "Entities",
-    status: "Status",
-    reconfigure: "Reconfigure device",
-    instructions:
-      "This opens the ZHA device page. Choose Reconfigure device there " +
-      "to refresh the device.",
-    deepLinkNote: "Opens the Home Assistant ZHA device page.",
-    note: "This does not delete devices, entities, or automations.",
-    invalidLink:
-      "This device cannot be opened in ZHA right now. Go back and " +
-      "recheck the status.",
-    missingTitle: "Device not found",
-    missingBody:
-      "This device is no longer in the compatible device list. Go back " +
-      "and recheck the status.",
-    statusReady: "Ready",
-    statusPending: "Pending configuration",
-  },
-  support: {
-    back: "← Back",
-    eyebrow: "Support",
-    title: "Contact technical support",
-    intro:
-      "Having trouble identifying your device? Please contact technical " +
-      "support before returning it.",
-    emailLabel: "Email",
-    writeEmail: "Write email",
-    copyEmail: "Copy email",
-    emailCopied: "Email address copied to clipboard.",
-    emailCopyFailed:
-      "Could not copy the email address. Select it and copy it manually.",
-    responseTime:
-      "Support replies within 1-2 business days (placeholder).",
-    diagnosticsTitle: "Diagnostics",
-    diagnosticsBody:
-      "Download a redacted diagnostics report and attach it to your " +
-      "email to help support investigate.",
-    downloadDiagnostics: "Download diagnostics",
-    preparingDiagnostics: "Preparing diagnostics...",
-    diagnosticsDownloaded: "Diagnostics report downloaded.",
-    diagnosticsAdminOnly:
-      "Only administrators can download diagnostics. Ask an " +
-      "administrator to export the report.",
-  },
-  tutorial: {
-    title: "How to edit configuration.yaml",
-    close: "Close",
-    step1Title: "Open an editor",
-    step1Body:
-      "Use File editor, Studio Code Server, Samba, or SSH — whichever you " +
-      "already have.",
-    step2Title: "Open the configuration file",
-    step2Body: "Open this file:",
-    configPath: "/config/configuration.yaml",
-    step3Title: "Add the ZHA configuration",
-    step3Body: "Paste the YAML block below into the file.",
-    mergeTitle: "Already have a zha: section?",
-    mergeHints: [
-      "Add only the custom_quirks_path line under the existing zha: section.",
-      "Do not write a second zha: key.",
-      "Use 2 spaces for indentation. Do not use tabs.",
-    ],
-    step4Title: "Save, restart, and recheck",
-    step4Body:
-      "Save configuration.yaml, restart Home Assistant, then return here " +
-      "and click Recheck.",
-  },
-});
+import {
+  DEFAULT_LANGUAGE,
+  createTranslator,
+  normalizeLanguage,
+  resolveLanguageTag,
+} from "./i18n.js";
 
 const STYLES = `
   :host {
@@ -1007,6 +794,9 @@ class EzaiotPanel extends HTMLElement {
     this._pollTimer = null;
     this._copyFeedbackTimer = null;
     this._emailCopyTimer = null;
+    this._languageTag = "";
+    this._language = DEFAULT_LANGUAGE;
+    this._strings = createTranslator(DEFAULT_LANGUAGE);
     this._onVisibilityChange = () => {
       if (
         typeof document !== "undefined" &&
@@ -1054,10 +844,26 @@ class EzaiotPanel extends HTMLElement {
     this._clearEmailCopyTimer();
   }
 
+  _syncLanguage(hass) {
+    const languageTag = resolveLanguageTag(hass);
+    const language = normalizeLanguage(languageTag);
+    if (
+      languageTag === this._languageTag &&
+      language === this._language
+    ) {
+      return false;
+    }
+    this._languageTag = languageTag;
+    this._language = language;
+    this._strings = createTranslator(language);
+    return true;
+  }
+
   set hass(hass) {
     const first = this._hass === null;
     const wasDisconnected = this._connectionLost;
     this._hass = hass;
+    const languageChanged = this._syncLanguage(hass);
     const connected = !hass || hass.connected !== false;
     if (first) {
       if (connected) {
@@ -1074,12 +880,18 @@ class EzaiotPanel extends HTMLElement {
         this._connectionLost = true;
         this._tutorialOpen = false;
         this._render();
+      } else if (languageChanged) {
+        this._render();
       }
       return;
     }
     if (wasDisconnected) {
       this._connectionLost = false;
       this._loadStatus();
+      return;
+    }
+    if (languageChanged) {
+      this._render();
     }
   }
 
@@ -1106,7 +918,7 @@ class EzaiotPanel extends HTMLElement {
     } catch (error) {
       this._status = null;
       this._statusJson = null;
-      this._loadError = STRINGS.loadErrorBody;
+      this._loadError = this._strings.loadErrorBody;
       this._connectionLost = this._hass?.connected === false;
     } finally {
       this._loading = false;
@@ -1119,7 +931,7 @@ class EzaiotPanel extends HTMLElement {
     if (!normalized) {
       this._status = null;
       this._statusJson = null;
-      this._loadError = STRINGS.invalidResponse;
+      this._loadError = this._strings.invalidResponse;
       return false;
     }
     this._status = normalized;
@@ -1157,7 +969,7 @@ class EzaiotPanel extends HTMLElement {
     } catch (error) {
       this._status = null;
       this._statusJson = null;
-      this._loadError = STRINGS.loadErrorBody;
+      this._loadError = this._strings.loadErrorBody;
       this._connectionLost = this._hass?.connected === false;
       this._restartError = null;
       this._render();
@@ -1221,7 +1033,7 @@ class EzaiotPanel extends HTMLElement {
     } catch (error) {
       this._status = null;
       this._statusJson = null;
-      this._loadError = STRINGS.loadErrorBody;
+      this._loadError = this._strings.loadErrorBody;
       this._connectionLost = this._hass?.connected === false;
       this._render();
     } finally {
@@ -1397,7 +1209,10 @@ class EzaiotPanel extends HTMLElement {
       if (this._hass?.connected === false) {
         this._restarting = true;
       } else {
-        this._restartError = restartErrorMessage(error?.code);
+        this._restartError = restartErrorMessage(
+          error?.code,
+          this._strings,
+        );
       }
       this._render();
     }
@@ -1408,13 +1223,13 @@ class EzaiotPanel extends HTMLElement {
       <div class="page">
         <div class="state-screen">
           <div class="state-card">
-            <h1>${escapeHtml(STRINGS.appTitle)}</h1>
+            <h1>${escapeHtml(this._strings.appTitle)}</h1>
             <h2>${escapeHtml(title)}</h2>
             <p>${escapeHtml(body)}</p>
             ${
               showRetry
                 ? `<button type="button" class="btn btn--primary" data-action="retry">
-              ${escapeHtml(STRINGS.retry)}
+              ${escapeHtml(this._strings.retry)}
             </button>`
                 : ""
             }
@@ -1435,14 +1250,14 @@ class EzaiotPanel extends HTMLElement {
       this._tutorialOpen = false;
       if (this._restarting || this._status?.restart?.requested === true) {
         this._renderStateScreen(
-          STRINGS.restartWaiting.title,
-          STRINGS.restartWaiting.body,
+          this._strings.restartWaiting.title,
+          this._strings.restartWaiting.body,
           false,
         );
       } else {
         this._renderStateScreen(
-          STRINGS.connectionLostTitle,
-          STRINGS.connectionLostBody,
+          this._strings.connectionLostTitle,
+          this._strings.connectionLostBody,
         );
       }
       return;
@@ -1451,8 +1266,8 @@ class EzaiotPanel extends HTMLElement {
       if (this._loadError) {
         this._tutorialOpen = false;
         this._renderStateScreen(
-          STRINGS.loadErrorTitle,
-          this._loadError || STRINGS.loadErrorBody,
+          this._strings.loadErrorTitle,
+          this._loadError || this._strings.loadErrorBody,
         );
         return;
       }
@@ -1460,8 +1275,8 @@ class EzaiotPanel extends HTMLElement {
         <div class="page">
           <div class="state-screen">
             <div class="state-card">
-              <h1>${escapeHtml(STRINGS.appTitle)}</h1>
-              <p>${escapeHtml(STRINGS.loading)}</p>
+              <h1>${escapeHtml(this._strings.appTitle)}</h1>
+              <p>${escapeHtml(this._strings.loading)}</p>
             </div>
           </div>
         </div>`;
@@ -1486,15 +1301,15 @@ class EzaiotPanel extends HTMLElement {
               <p>${escapeHtml(banner.subtitle)}</p>
             </section>
             <div class="guide-grid">
-              <aside class="steps-card" aria-label="${escapeHtml(STRINGS.stepsHeading)}">
-                <h2 class="section-title">${escapeHtml(STRINGS.stepsHeading)}</h2>
+              <aside class="steps-card" aria-label="${escapeHtml(this._strings.stepsHeading)}">
+                <h2 class="section-title">${escapeHtml(this._strings.stepsHeading)}</h2>
                 <ol class="steps-list">${this._stepsHtml(status, activeIndex)}</ol>
               </aside>
               <section class="detail-card" data-detail="${escapeHtml(detail)}" aria-live="polite">
                 ${this._detailHtml(status, detail, activeIndex)}
               </section>
             </div>
-            <section class="devices" data-role="devices-section" tabindex="-1" aria-label="${escapeHtml(STRINGS.devices.heading)}">
+            <section class="devices" data-role="devices-section" tabindex="-1" aria-label="${escapeHtml(this._strings.devices.heading)}">
               ${this._devicesHtml(status)}
             </section>
           </main>
@@ -1514,26 +1329,26 @@ class EzaiotPanel extends HTMLElement {
 
   _subtitle(status) {
     return status.version
-      ? STRINGS.subtitle + " · " + STRINGS.version(status.version)
-      : STRINGS.subtitle;
+      ? this._strings.subtitle + " · " + this._strings.version(status.version)
+      : this._strings.subtitle;
   }
 
   _bannerFor(status) {
     if (status.state === "scenario_a") {
       return status.yaml.status === "configured"
-        ? STRINGS.banners.scenarioARestart
-        : STRINGS.banners.scenarioA;
+        ? this._strings.banners.scenarioARestart
+        : this._strings.banners.scenarioA;
     }
     if (status.state === "step2") {
-      return STRINGS.banners.step2(status.devices.length);
+      return this._strings.banners.step2(status.devices.length);
     }
     if (status.state === "step3") {
-      return STRINGS.banners.step3;
+      return this._strings.banners.step3;
     }
     if (status.state === "step4") {
-      return STRINGS.banners.step4;
+      return this._strings.banners.step4;
     }
-    return STRINGS.banners.error;
+    return this._strings.banners.error;
   }
 
   _stepsHtml(status, activeIndex) {
@@ -1555,8 +1370,8 @@ class EzaiotPanel extends HTMLElement {
         return `<li class="${classes.join(" ")}"${current}>
           <span class="step-number" aria-hidden="true">${number}</span>
           <span class="step-copy">
-            <span class="step-label">${escapeHtml(STRINGS.stepLabels[key])}</span>
-            <span class="step-state">${escapeHtml(STRINGS.stepStateLabels[stepState])}</span>
+            <span class="step-label">${escapeHtml(this._strings.stepLabels[key])}</span>
+            <span class="step-state">${escapeHtml(this._strings.stepStateLabels[stepState])}</span>
           </span>
         </li>`;
       })
@@ -1570,7 +1385,7 @@ class EzaiotPanel extends HTMLElement {
       this._restarting ||
       this._restartCalling ||
       this._status?.restart?.requested === true;
-    const label = this._rechecking ? STRINGS.rechecking : STRINGS.recheck;
+    const label = this._rechecking ? this._strings.rechecking : this._strings.recheck;
     return `<button type="button" class="btn btn--ghost recheck-btn" data-action="recheck"${busy ? " disabled" : ""}>
       <span data-recheck-label>${escapeHtml(label)}</span>
     </button>`;
@@ -1579,7 +1394,7 @@ class EzaiotPanel extends HTMLElement {
   _detailHtml(status, detail, activeIndex) {
     const header = (title) => `<div class="detail-head">
       <div>
-        <span class="step-pill">${escapeHtml(STRINGS.currentStep(activeIndex + 1))}</span>
+        <span class="step-pill">${escapeHtml(this._strings.currentStep(activeIndex + 1))}</span>
         <h2 class="detail-title">${escapeHtml(title)}</h2>
       </div>
       ${this._recheckButtonHtml()}
@@ -1587,9 +1402,9 @@ class EzaiotPanel extends HTMLElement {
 
     if (detail === "error") {
       return (
-        header(STRINGS.errorCard.title) +
-        `<p class="detail-body">${escapeHtml(errorMessage(status.error))}</p>
-        <p class="muted">${escapeHtml(STRINGS.errorCard.hint)}</p>`
+        header(this._strings.errorCard.title) +
+        `<p class="detail-body">${escapeHtml(errorMessage(status.error, this._strings))}</p>
+        <p class="muted">${escapeHtml(this._strings.errorCard.hint)}</p>`
       );
     }
     if (detail === "step3") {
@@ -1601,8 +1416,8 @@ class EzaiotPanel extends HTMLElement {
       const progress = restartBusy
         ? `<p class="notice notice--info" role="status">${escapeHtml(
             this._restarting || this._restartCalling
-              ? STRINGS.step3.restarting
-              : STRINGS.step3.requested,
+              ? this._strings.step3.restarting
+              : this._strings.step3.requested,
           )}</p>`
         : "";
       const error = this._restartError
@@ -1616,17 +1431,19 @@ class EzaiotPanel extends HTMLElement {
               restartBusy ? " disabled" : ""
             }>
               ${escapeHtml(
-                restartBusy ? STRINGS.step3.restarting : STRINGS.step3.restart,
+                restartBusy
+                  ? this._strings.step3.restarting
+                  : this._strings.step3.restart,
               )}
             </button>
           </div>`
         : `<p class="notice notice--info">${escapeHtml(
-            STRINGS.step3.adminOnly,
+            this._strings.step3.adminOnly,
           )}</p>`;
       return (
-        header(STRINGS.step3.title) +
-        `<p class="detail-body">${escapeHtml(STRINGS.step3.body)}</p>
-        <p class="muted">${escapeHtml(STRINGS.step3.onlyCoreNote)}</p>
+        header(this._strings.step3.title) +
+        `<p class="detail-body">${escapeHtml(this._strings.step3.body)}</p>
+        <p class="muted">${escapeHtml(this._strings.step3.onlyCoreNote)}</p>
         ${progress}
         ${error}
         ${action}`
@@ -1634,11 +1451,11 @@ class EzaiotPanel extends HTMLElement {
     }
     if (detail === "step4") {
       return (
-        header(STRINGS.step4.title) +
-        `<p class="detail-body">${escapeHtml(STRINGS.step4.body)}</p>
+        header(this._strings.step4.title) +
+        `<p class="detail-body">${escapeHtml(this._strings.step4.body)}</p>
         <div class="detail-actions">
           <button type="button" class="btn btn--primary" data-action="go-to-devices">
-            ${escapeHtml(STRINGS.step4.goToDevices)}
+            ${escapeHtml(this._strings.step4.goToDevices)}
           </button>
         </div>`
       );
@@ -1647,28 +1464,28 @@ class EzaiotPanel extends HTMLElement {
     const releaseProblem =
       status.steps.release_quirks === "error"
         ? `<p class="notice notice--warning">
-            ${escapeHtml(STRINGS.yamlCard.releaseProblem)}
-            ${escapeHtml(releaseErrorMessage(status))}
+            ${escapeHtml(this._strings.yamlCard.releaseProblem)}
+            ${escapeHtml(releaseErrorMessage(status, this._strings))}
           </p>`
         : "";
     return (
-      header(STRINGS.yamlCard.title) +
-      `<p class="detail-body">${escapeHtml(STRINGS.yamlCard.description)}</p>
+      header(this._strings.yamlCard.title) +
+      `<p class="detail-body">${escapeHtml(this._strings.yamlCard.description)}</p>
       <div class="snippet-block" data-copy-container="card">
         <pre class="snippet" tabindex="0">${escapeHtml(YAML_SNIPPET)}</pre>
         <div class="snippet-actions">
           <button type="button" class="btn btn--primary" data-action="copy-yaml">
-            ${escapeHtml(STRINGS.yamlCard.copyYaml)}
+            ${escapeHtml(this._strings.yamlCard.copyYaml)}
           </button>
           <button type="button" class="btn" data-action="open-tutorial">
-            ${escapeHtml(STRINGS.yamlCard.howTo)}
+            ${escapeHtml(this._strings.yamlCard.howTo)}
           </button>
           <span class="copy-feedback" data-copy-feedback role="status" aria-live="polite"></span>
         </div>
       </div>
       <p class="auto-detect" role="status">
         <span class="auto-dot" aria-hidden="true"></span>
-        <span>${escapeHtml(STRINGS.yamlCard.autoDetect)}</span>
+        <span>${escapeHtml(this._strings.yamlCard.autoDetect)}</span>
       </p>
       ${this._yamlNoticeHtml(status.yaml)}
       ${releaseProblem}`
@@ -1677,24 +1494,24 @@ class EzaiotPanel extends HTMLElement {
 
   _yamlNoticeHtml(yaml) {
     if (yaml.status === "configured") {
-      return `<p class="notice notice--success">${escapeHtml(STRINGS.yamlCard.yamlConfigured)}</p>`;
+      return `<p class="notice notice--success">${escapeHtml(this._strings.yamlCard.yamlConfigured)}</p>`;
     }
     if (yaml.status === "mismatch") {
-      return `<p class="notice notice--warning">${escapeHtml(STRINGS.yamlCard.yamlMismatch(yaml.expected_path))}</p>`;
+      return `<p class="notice notice--warning">${escapeHtml(this._strings.yamlCard.yamlMismatch(yaml.expected_path))}</p>`;
     }
     if (yaml.status === "unreadable") {
-      return `<p class="notice notice--warning">${escapeHtml(STRINGS.yamlCard.yamlUnreadable)}</p>`;
+      return `<p class="notice notice--warning">${escapeHtml(this._strings.yamlCard.yamlUnreadable)}</p>`;
     }
-    return `<p class="notice notice--info">${escapeHtml(STRINGS.yamlCard.yamlMissing)}</p>`;
+    return `<p class="notice notice--info">${escapeHtml(this._strings.yamlCard.yamlMissing)}</p>`;
   }
 
   _devicesHtml(status) {
     const subtitle =
       status.state === "scenario_a"
-        ? STRINGS.devices.emptySubtitle
-        : STRINGS.devices.pairedCount(status.devices.length);
+        ? this._strings.devices.emptySubtitle
+        : this._strings.devices.pairedCount(status.devices.length);
     const heading = `<div class="section-head">
-      <h2>${escapeHtml(STRINGS.devices.heading)}</h2>
+      <h2>${escapeHtml(this._strings.devices.heading)}</h2>
       <span class="muted">${escapeHtml(subtitle)}</span>
     </div>`;
 
@@ -1702,17 +1519,17 @@ class EzaiotPanel extends HTMLElement {
       return (
         heading +
         `<div class="empty-devices">
-          <p class="empty-title">${escapeHtml(STRINGS.devices.emptyTitle)}</p>
+          <p class="empty-title">${escapeHtml(this._strings.devices.emptyTitle)}</p>
           <div class="empty-grid">
             <div class="empty-card">
-              <h3>${escapeHtml(STRINGS.devices.hasDeviceTitle)}</h3>
-              <p>${escapeHtml(STRINGS.devices.hasDeviceBody)}</p>
+              <h3>${escapeHtml(this._strings.devices.hasDeviceTitle)}</h3>
+              <p>${escapeHtml(this._strings.devices.hasDeviceBody)}</p>
             </div>
             <div class="empty-card">
-              <h3>${escapeHtml(STRINGS.devices.noDeviceTitle)}</h3>
-              <p>${escapeHtml(STRINGS.devices.noDeviceBody)}</p>
+              <h3>${escapeHtml(this._strings.devices.noDeviceTitle)}</h3>
+              <p>${escapeHtml(this._strings.devices.noDeviceBody)}</p>
               <a class="external-link" data-role="amazon-link" target="_blank" rel="noopener noreferrer">
-                ${escapeHtml(STRINGS.devices.amazonLink)}
+                ${escapeHtml(this._strings.devices.amazonLink)}
               </a>
             </div>
           </div>
@@ -1723,7 +1540,7 @@ class EzaiotPanel extends HTMLElement {
     if (status.devices.length === 0) {
       return (
         heading +
-        `<p class="muted">${escapeHtml(STRINGS.devices.noDevices)}</p>`
+        `<p class="muted">${escapeHtml(this._strings.devices.noDevices)}</p>`
       );
     }
 
@@ -1734,18 +1551,18 @@ class EzaiotPanel extends HTMLElement {
           status.state === "step4" && ready && Boolean(device.device_id);
         const badgeClass = ready ? "badge--ready" : "badge--pending";
         const badgeLabel = ready
-          ? STRINGS.devices.ready
-          : STRINGS.devices.pending;
+          ? this._strings.devices.ready
+          : this._strings.devices.pending;
         const content = `
           <span class="device-main">
             <strong class="device-name">${escapeHtml(device.name)}</strong>
-            <span class="device-meta">${escapeHtml(formatDeviceMeta(device))}</span>
+            <span class="device-meta">${escapeHtml(formatDeviceMeta(device, this._strings))}</span>
           </span>
           <span class="badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
           ${
             actionable
               ? `<span class="reconfigure-row">${escapeHtml(
-                  STRINGS.devices.reconfigure,
+                  this._strings.devices.reconfigure,
                 )}</span>`
               : ""
           }`;
@@ -1768,31 +1585,31 @@ class EzaiotPanel extends HTMLElement {
     if (!device) {
       content = `<section class="device-page" aria-live="polite">
         <h2 class="device-page-title" data-role="device-title" tabindex="-1">
-          ${escapeHtml(STRINGS.devicePage.missingTitle)}
+          ${escapeHtml(this._strings.devicePage.missingTitle)}
         </h2>
-        <p class="detail-body">${escapeHtml(STRINGS.devicePage.missingBody)}</p>
+        <p class="detail-body">${escapeHtml(this._strings.devicePage.missingBody)}</p>
       </section>`;
     } else {
       const zhaUrl = buildZhaDeviceUrl(device.device_id);
       const ready = device.status === "ready";
       const statusLabel = ready
-        ? STRINGS.devicePage.statusReady
-        : STRINGS.devicePage.statusPending;
+        ? this._strings.devicePage.statusReady
+        : this._strings.devicePage.statusPending;
       const badgeClass = ready ? "badge--ready" : "badge--pending";
       const action = zhaUrl
         ? `<div class="device-page-actions">
             <a class="btn btn--primary" data-role="zha-link" href="${escapeHtml(zhaUrl)}">
-              ${escapeHtml(STRINGS.devicePage.reconfigure)}
+              ${escapeHtml(this._strings.devicePage.reconfigure)}
             </a>
-            <span class="muted">${escapeHtml(STRINGS.devicePage.deepLinkNote)}</span>
+            <span class="muted">${escapeHtml(this._strings.devicePage.deepLinkNote)}</span>
           </div>`
         : `<p class="notice notice--warning">${escapeHtml(
-            STRINGS.devicePage.invalidLink,
+            this._strings.devicePage.invalidLink,
           )}</p>`;
       content = `<section class="device-page" aria-labelledby="ezaiot-device-title">
         <div class="device-page-head">
           <div>
-            <span class="step-pill">${escapeHtml(STRINGS.devicePage.eyebrow)}</span>
+            <span class="step-pill">${escapeHtml(this._strings.devicePage.eyebrow)}</span>
             <h2 class="device-page-title" id="ezaiot-device-title" data-role="device-title" tabindex="-1">
               ${escapeHtml(device.name)}
             </h2>
@@ -1801,24 +1618,24 @@ class EzaiotPanel extends HTMLElement {
         </div>
         <div class="device-info-grid">
           <div class="info-item">
-            <div class="info-label">${escapeHtml(STRINGS.devicePage.manufacturer)}</div>
+            <div class="info-label">${escapeHtml(this._strings.devicePage.manufacturer)}</div>
             <div class="info-value">${escapeHtml(device.manufacturer || "—")}</div>
           </div>
           <div class="info-item">
-            <div class="info-label">${escapeHtml(STRINGS.devicePage.model)}</div>
+            <div class="info-label">${escapeHtml(this._strings.devicePage.model)}</div>
             <div class="info-value">${escapeHtml(device.model || "—")}</div>
           </div>
           <div class="info-item">
-            <div class="info-label">${escapeHtml(STRINGS.devicePage.entities)}</div>
-            <div class="info-value">${escapeHtml(formatEntityCount(device.entity_count))}</div>
+            <div class="info-label">${escapeHtml(this._strings.devicePage.entities)}</div>
+            <div class="info-value">${escapeHtml(formatEntityCount(device.entity_count, this._strings))}</div>
           </div>
           <div class="info-item">
-            <div class="info-label">${escapeHtml(STRINGS.devicePage.status)}</div>
+            <div class="info-label">${escapeHtml(this._strings.devicePage.status)}</div>
             <div class="info-value">${escapeHtml(statusLabel)}</div>
           </div>
         </div>
-        <p class="detail-body">${escapeHtml(STRINGS.devicePage.instructions)}</p>
-        <p class="muted">${escapeHtml(STRINGS.devicePage.note)}</p>
+        <p class="detail-body">${escapeHtml(this._strings.devicePage.instructions)}</p>
+        <p class="muted">${escapeHtml(this._strings.devicePage.note)}</p>
         ${action}
       </section>`;
     }
@@ -1829,7 +1646,7 @@ class EzaiotPanel extends HTMLElement {
         <main>
           <div class="back-row">
             <button type="button" class="btn btn--ghost" data-action="back-home">
-              ${escapeHtml(STRINGS.devicePage.back)}
+              ${escapeHtml(this._strings.devicePage.back)}
             </button>
           </div>
           ${content}
@@ -1840,14 +1657,14 @@ class EzaiotPanel extends HTMLElement {
   _headerHtml(status, showSupport = true) {
     const support = showSupport
       ? `<button type="button" class="support-link" data-role="support-link" data-action="open-support">
-          ${escapeHtml(STRINGS.emailSupport)}
+          ${escapeHtml(this._strings.emailSupport)}
         </button>`
       : "";
     return `<header class="app-header">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">e</span>
         <div>
-          <h1>${escapeHtml(STRINGS.appTitle)}</h1>
+          <h1>${escapeHtml(this._strings.appTitle)}</h1>
           <p class="subtitle">${escapeHtml(this._subtitle(status))}</p>
         </div>
       </div>
@@ -1862,7 +1679,7 @@ class EzaiotPanel extends HTMLElement {
         <main>
           <div class="back-row">
             <button type="button" class="btn btn--ghost" data-action="back-home">
-              ${escapeHtml(STRINGS.support.back)}
+              ${escapeHtml(this._strings.support.back)}
             </button>
           </div>
           ${this._supportContentHtml(status)}
@@ -1891,84 +1708,84 @@ class EzaiotPanel extends HTMLElement {
           <button type="button" class="btn btn--primary" data-action="download-diagnostics"${busy ? " disabled" : ""}>
             ${escapeHtml(
               busy
-                ? STRINGS.support.preparingDiagnostics
-                : STRINGS.support.downloadDiagnostics,
+                ? this._strings.support.preparingDiagnostics
+                : this._strings.support.downloadDiagnostics,
             )}
           </button>
         </div>
         ${feedback}
         ${error}`
       : `<p class="notice notice--info" data-role="diagnostics-admin-only">${escapeHtml(
-          STRINGS.support.diagnosticsAdminOnly,
+          this._strings.support.diagnosticsAdminOnly,
         )}</p>`;
     return `<section class="device-page support-page" data-role="support-page" aria-labelledby="ezaiot-support-title">
-      <span class="step-pill">${escapeHtml(STRINGS.support.eyebrow)}</span>
+      <span class="step-pill">${escapeHtml(this._strings.support.eyebrow)}</span>
       <h2 class="device-page-title" id="ezaiot-support-title" data-role="support-title" tabindex="-1">
-        ${escapeHtml(STRINGS.support.title)}
+        ${escapeHtml(this._strings.support.title)}
       </h2>
-      <p class="detail-body support-intro">${escapeHtml(STRINGS.support.intro)}</p>
+      <p class="detail-body support-intro">${escapeHtml(this._strings.support.intro)}</p>
       <div class="support-contact">
-        <div class="info-label">${escapeHtml(STRINGS.support.emailLabel)}</div>
+        <div class="info-label">${escapeHtml(this._strings.support.emailLabel)}</div>
         <a class="support-email" data-role="support-email" href="${escapeHtml(mailto)}">${escapeHtml(email)}</a>
         <div class="support-actions">
-          <a class="btn btn--primary" data-role="write-email" href="${escapeHtml(mailto)}">${escapeHtml(STRINGS.support.writeEmail)}</a>
-          <button type="button" class="btn" data-action="copy-email">${escapeHtml(STRINGS.support.copyEmail)}</button>
+          <a class="btn btn--primary" data-role="write-email" href="${escapeHtml(mailto)}">${escapeHtml(this._strings.support.writeEmail)}</a>
+          <button type="button" class="btn" data-action="copy-email">${escapeHtml(this._strings.support.copyEmail)}</button>
           <span class="copy-feedback" data-role="email-copy-feedback" role="status" aria-live="polite"${copyState}>${copyText}</span>
         </div>
-        <p class="muted support-response">${escapeHtml(STRINGS.support.responseTime)}</p>
+        <p class="muted support-response">${escapeHtml(this._strings.support.responseTime)}</p>
       </div>
       <div class="support-section">
-        <h3 class="support-section-title">${escapeHtml(STRINGS.support.diagnosticsTitle)}</h3>
-        <p class="detail-body">${escapeHtml(STRINGS.support.diagnosticsBody)}</p>
+        <h3 class="support-section-title">${escapeHtml(this._strings.support.diagnosticsTitle)}</h3>
+        <p class="detail-body">${escapeHtml(this._strings.support.diagnosticsBody)}</p>
         ${diagnosticsActions}
       </div>
     </section>`;
   }
 
   _tutorialHtml() {
-    const hints = STRINGS.tutorial.mergeHints
+    const hints = this._strings.tutorial.mergeHints
       .map((hint) => `<li>${escapeHtml(hint)}</li>`)
       .join("");
     return `<div class="modal-backdrop" data-role="tutorial-backdrop">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ezaiot-tutorial-title" data-role="tutorial-dialog" tabindex="-1">
         <div class="modal-head">
-          <h2 id="ezaiot-tutorial-title">${escapeHtml(STRINGS.tutorial.title)}</h2>
-          <button type="button" class="icon-btn" data-action="close-tutorial" aria-label="${escapeHtml(STRINGS.tutorial.close)}">✕</button>
+          <h2 id="ezaiot-tutorial-title">${escapeHtml(this._strings.tutorial.title)}</h2>
+          <button type="button" class="icon-btn" data-action="close-tutorial" aria-label="${escapeHtml(this._strings.tutorial.close)}">✕</button>
         </div>
         <ol class="tutorial-steps">
           <li>
-            <h3>${escapeHtml(STRINGS.tutorial.step1Title)}</h3>
-            <p>${escapeHtml(STRINGS.tutorial.step1Body)}</p>
+            <h3>${escapeHtml(this._strings.tutorial.step1Title)}</h3>
+            <p>${escapeHtml(this._strings.tutorial.step1Body)}</p>
           </li>
           <li>
-            <h3>${escapeHtml(STRINGS.tutorial.step2Title)}</h3>
-            <p>${escapeHtml(STRINGS.tutorial.step2Body)} <code>${escapeHtml(STRINGS.tutorial.configPath)}</code></p>
+            <h3>${escapeHtml(this._strings.tutorial.step2Title)}</h3>
+            <p>${escapeHtml(this._strings.tutorial.step2Body)} <code>${escapeHtml(this._strings.tutorial.configPath)}</code></p>
           </li>
           <li>
-            <h3>${escapeHtml(STRINGS.tutorial.step3Title)}</h3>
-            <p>${escapeHtml(STRINGS.tutorial.step3Body)}</p>
+            <h3>${escapeHtml(this._strings.tutorial.step3Title)}</h3>
+            <p>${escapeHtml(this._strings.tutorial.step3Body)}</p>
             <div class="snippet-block" data-copy-container="dialog">
               <pre class="snippet" tabindex="0">${escapeHtml(YAML_SNIPPET)}</pre>
               <div class="snippet-actions">
                 <button type="button" class="btn btn--primary" data-action="copy-yaml">
-                  ${escapeHtml(STRINGS.yamlCard.copyYaml)}
+                  ${escapeHtml(this._strings.yamlCard.copyYaml)}
                 </button>
                 <span class="copy-feedback" data-copy-feedback role="status" aria-live="polite"></span>
               </div>
             </div>
             <div class="hint-box">
-              <strong>${escapeHtml(STRINGS.tutorial.mergeTitle)}</strong>
+              <strong>${escapeHtml(this._strings.tutorial.mergeTitle)}</strong>
               <ul>${hints}</ul>
             </div>
           </li>
           <li>
-            <h3>${escapeHtml(STRINGS.tutorial.step4Title)}</h3>
-            <p>${escapeHtml(STRINGS.tutorial.step4Body)}</p>
+            <h3>${escapeHtml(this._strings.tutorial.step4Title)}</h3>
+            <p>${escapeHtml(this._strings.tutorial.step4Body)}</p>
           </li>
         </ol>
         <div class="modal-actions">
           <button type="button" class="btn" data-action="close-tutorial">
-            ${escapeHtml(STRINGS.tutorial.close)}
+            ${escapeHtml(this._strings.tutorial.close)}
           </button>
         </div>
       </div>
@@ -2163,8 +1980,8 @@ class EzaiotPanel extends HTMLElement {
     }
     if (feedback) {
       feedback.textContent = copied
-        ? STRINGS.yamlCard.copied
-        : STRINGS.yamlCard.copyFailed;
+        ? this._strings.yamlCard.copied
+        : this._strings.yamlCard.copyFailed;
       feedback.dataset.state = copied ? "ok" : "error";
     }
     this._clearCopyFeedbackTimer();
@@ -2198,8 +2015,8 @@ class EzaiotPanel extends HTMLElement {
     this._emailCopyFeedback = {
       ok: copied,
       text: copied
-        ? STRINGS.support.emailCopied
-        : STRINGS.support.emailCopyFailed,
+        ? this._strings.support.emailCopied
+        : this._strings.support.emailCopyFailed,
     };
     if (this._view === "support" && this._status) {
       this._render();
@@ -2248,12 +2065,12 @@ class EzaiotPanel extends HTMLElement {
         failed.code = "diagnostics_download_failed";
         throw failed;
       }
-      this._diagnosticsFeedback = STRINGS.support.diagnosticsDownloaded;
+      this._diagnosticsFeedback = this._strings.support.diagnosticsDownloaded;
     } catch (error) {
       if (this._hass?.connected === false) {
         this._connectionLost = true;
       } else {
-        this._diagnosticsError = diagnosticsErrorMessage(error?.code);
+        this._diagnosticsError = diagnosticsErrorMessage(error?.code, this._strings);
       }
     } finally {
       this._diagnosticsBusy = false;
@@ -2349,7 +2166,7 @@ class EzaiotPanel extends HTMLElement {
       button.disabled = Boolean(busy || this._loading);
       const label = button.querySelector("[data-recheck-label]");
       if (label) {
-        label.textContent = busy ? STRINGS.rechecking : STRINGS.recheck;
+        label.textContent = busy ? this._strings.rechecking : this._strings.recheck;
       }
     });
   }

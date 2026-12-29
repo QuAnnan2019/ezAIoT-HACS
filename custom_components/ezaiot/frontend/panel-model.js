@@ -1,5 +1,7 @@
 /** Pure helpers for the ezAIoT sidebar panel (no DOM dependencies). */
 
+import { EN_CATALOG } from "./translations/en.js";
+
 export const STATUS_COMMAND = "ezaiot/status";
 export const RECHECK_COMMAND = "ezaiot/recheck";
 export const RESTART_COMMAND = "ezaiot/restart";
@@ -51,49 +53,6 @@ const DIAGNOSTICS_FILENAME_RE =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.json$/;
 const MAX_TIMESTAMP_LENGTH = 64;
 
-const ERROR_MESSAGES = Object.freeze({
-  managed_directory_missing:
-    "The managed Quirk folder is missing and could not be created.",
-  managed_directory_invalid:
-    "The managed Quirk path is occupied by a file or symbolic link. " +
-    "Remove the conflict and recheck.",
-  managed_directory_unavailable:
-    "The managed Quirk folder cannot be accessed. Check permissions and " +
-    "recheck.",
-  quirk_source_not_configured:
-    "The Quirk source is not configured yet, so Quirk files cannot be " +
-    "released right now.",
-  quirk_source_error:
-    "Unable to retrieve or deploy the Quirk files. Recheck to try again.",
-  quirk_not_installed:
-    "No installed Quirk package was found. Recheck to try again.",
-  unknown: "The Quirk setup is not ready yet. Recheck to try again.",
-});
-
-const RESTART_ERROR_MESSAGES = Object.freeze({
-  restart_unavailable:
-    "Restart is not available right now. Reload the page and try again.",
-  restart_state_unavailable:
-    "Could not save the restart request. Try again.",
-  restart_failed:
-    "Home Assistant could not restart. Check the configuration and try " +
-    "again.",
-  unauthorized: "Only administrators can restart Home Assistant.",
-  unknown: "Unable to restart Home Assistant. Try again.",
-});
-
-const DIAGNOSTICS_ERROR_MESSAGES = Object.freeze({
-  diagnostics_failed:
-    "Home Assistant could not build the diagnostics report. Try again.",
-  unauthorized:
-    "Only administrators can download diagnostics.",
-  diagnostics_invalid_response:
-    "Home Assistant returned an unexpected diagnostics report.",
-  diagnostics_download_failed:
-    "The diagnostics report could not be downloaded. Try again.",
-  unknown: "Unable to download diagnostics. Try again.",
-});
-
 export function escapeHtml(value) {
   return String(value ?? "").replace(
     /[&<>"']/g,
@@ -116,31 +75,34 @@ export function isPollableState(state) {
   return POLLABLE_STATES.has(state);
 }
 
-export function errorMessage(code) {
-  if (typeof code === "string" && Object.hasOwn(ERROR_MESSAGES, code)) {
-    return ERROR_MESSAGES[code];
+export function errorMessage(code, copy = EN_CATALOG) {
+  const messages = copy?.errors ?? EN_CATALOG.errors;
+  if (typeof code === "string" && Object.hasOwn(messages, code)) {
+    return messages[code];
   }
-  return ERROR_MESSAGES.unknown;
+  return messages.unknown ?? EN_CATALOG.errors.unknown;
 }
 
-export function restartErrorMessage(code) {
+export function restartErrorMessage(code, copy = EN_CATALOG) {
+  const messages = copy?.restartErrors ?? EN_CATALOG.restartErrors;
   if (
     typeof code === "string" &&
-    Object.hasOwn(RESTART_ERROR_MESSAGES, code)
+    Object.hasOwn(messages, code)
   ) {
-    return RESTART_ERROR_MESSAGES[code];
+    return messages[code];
   }
-  return RESTART_ERROR_MESSAGES.unknown;
+  return messages.unknown ?? EN_CATALOG.restartErrors.unknown;
 }
 
-export function diagnosticsErrorMessage(code) {
+export function diagnosticsErrorMessage(code, copy = EN_CATALOG) {
+  const messages = copy?.diagnosticsErrors ?? EN_CATALOG.diagnosticsErrors;
   if (
     typeof code === "string" &&
-    Object.hasOwn(DIAGNOSTICS_ERROR_MESSAGES, code)
+    Object.hasOwn(messages, code)
   ) {
-    return DIAGNOSTICS_ERROR_MESSAGES[code];
+    return messages[code];
   }
-  return DIAGNOSTICS_ERROR_MESSAGES.unknown;
+  return messages.unknown ?? EN_CATALOG.diagnosticsErrors.unknown;
 }
 
 export function normalizeDiagnosticsFilename(value) {
@@ -238,7 +200,7 @@ export function buildAmazonUrl(rawUrl) {
   return url.toString();
 }
 
-export function normalizePayload(payload) {
+export function normalizePayload(payload, copy = EN_CATALOG) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return null;
   }
@@ -300,7 +262,7 @@ export function normalizePayload(payload) {
       name:
         typeof device.name === "string" && device.name.trim()
           ? device.name
-          : "ezAIoT device",
+          : copy?.deviceFallbackName ?? EN_CATALOG.deviceFallbackName,
       manufacturer:
         typeof device.manufacturer === "string" ? device.manufacturer : "",
       model: typeof device.model === "string" ? device.model : "",
@@ -387,33 +349,37 @@ export function detailKind(payload) {
   }
 }
 
-export function releaseErrorMessage(payload) {
+export function releaseErrorMessage(payload, copy = EN_CATALOG) {
   if (payload?.error) {
-    return errorMessage(payload.error);
+    return errorMessage(payload.error, copy);
   }
   const directory = payload?.quirks?.directory;
   if (directory && directory !== "ready") {
-    return errorMessage("managed_directory_" + directory);
+    return errorMessage("managed_directory_" + directory, copy);
   }
   const sourceStatus = payload?.quirks?.source_status;
   if (sourceStatus === "not_configured") {
-    return errorMessage("quirk_source_not_configured");
+    return errorMessage("quirk_source_not_configured", copy);
   }
   if (sourceStatus === "error") {
-    return errorMessage("quirk_source_error");
+    return errorMessage("quirk_source_error", copy);
   }
-  return errorMessage("quirk_not_installed");
+  return errorMessage("quirk_not_installed", copy);
 }
 
-export function formatEntityCount(value) {
+export function formatEntityCount(value, copy = EN_CATALOG) {
   const count = Number.isInteger(value) && value >= 0 ? value : 0;
-  return count + " " + (count === 1 ? "entity" : "entities");
+  const format =
+    typeof copy?.entityCount === "function"
+      ? copy.entityCount
+      : EN_CATALOG.entityCount;
+  return format(count);
 }
 
-export function formatDeviceMeta(device) {
+export function formatDeviceMeta(device, copy = EN_CATALOG) {
   const parts = [device?.manufacturer, device?.model]
     .filter((part) => typeof part === "string" && part.trim())
     .map((part) => part.trim());
-  const count = formatEntityCount(device?.entity_count);
+  const count = formatEntityCount(device?.entity_count, copy);
   return parts.length ? parts.join(" ") + " · " + count : count;
 }

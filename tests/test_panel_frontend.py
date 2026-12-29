@@ -8,12 +8,16 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "custom_components" / "ezaiot" / "frontend"
 PANEL_JS = (FRONTEND / "ezaiot-panel.js").read_text(encoding="utf-8")
 MODEL_JS = (FRONTEND / "panel-model.js").read_text(encoding="utf-8")
+I18N_JS = (FRONTEND / "i18n.js").read_text(encoding="utf-8")
+EN_JS = (FRONTEND / "translations" / "en.js").read_text(encoding="utf-8")
 
 
 def test_panel_imports_model_and_registers_element() -> None:
     """The panel stays a single custom element backed by pure helpers."""
     assert 'customElements.define("ezaiot-panel", EzaiotPanel);' in PANEL_JS
     assert 'from "./panel-model.js"' in PANEL_JS
+    assert 'from "./i18n.js"' in PANEL_JS
+    assert 'from "./translations/en.js"' in I18N_JS
     assert "ezaiot/status" in MODEL_JS
     assert "ezaiot/recheck" in MODEL_JS
     assert "ezaiot/restart" in MODEL_JS
@@ -34,6 +38,9 @@ def test_tutorial_dialog_is_accessible_and_contains_required_steps() -> None:
         'role="dialog"',
         'aria-modal="true"',
         'aria-labelledby="ezaiot-tutorial-title"',
+    ):
+        assert text in PANEL_JS
+    for text in (
         "How to edit configuration.yaml",
         "Open an editor",
         "/config/configuration.yaml",
@@ -42,7 +49,7 @@ def test_tutorial_dialog_is_accessible_and_contains_required_steps() -> None:
         "Use 2 spaces for indentation.",
         "Do not use tabs.",
     ):
-        assert text in PANEL_JS
+        assert text in EN_JS
 
 
 def test_amazon_link_rules_and_fallbacks() -> None:
@@ -58,7 +65,7 @@ def test_amazon_link_rules_and_fallbacks() -> None:
 def test_single_guide_recheck_affordance() -> None:
     """Only the guide detail card renders the Recheck control."""
     assert PANEL_JS.count("this._recheckButtonHtml()") == 1
-    assert "Email support" in PANEL_JS
+    assert "Email support" in EN_JS
     assert 'class="support-link"' in PANEL_JS
 
 
@@ -72,7 +79,7 @@ def test_error_codes_and_english_copy_present() -> None:
         "quirk_source_error",
         "quirk_not_installed",
     ):
-        assert code in MODEL_JS
+        assert code in EN_JS
     for text in (
         "Copy YAML",
         "Recheck",
@@ -80,7 +87,7 @@ def test_error_codes_and_english_copy_present() -> None:
         "Ready",
         "Email support",
     ):
-        assert text in PANEL_JS
+        assert text in EN_JS
 
 
 def test_auto_polling_lifecycle_is_wired() -> None:
@@ -113,6 +120,9 @@ def test_m2_restart_and_device_page_contracts_present() -> None:
         "Reconfigure →",
         "Reconfigure device",
         "This does not delete devices, entities, or automations.",
+    ):
+        assert text in EN_JS
+    for text in (
         'data-action="restart"',
         'data-action="go-to-devices"',
         'data-action="open-device"',
@@ -123,9 +133,9 @@ def test_m2_restart_and_device_page_contracts_present() -> None:
     ):
         assert text in PANEL_JS
     assert '"/config/devices/device/"' in MODEL_JS
-    assert "restart_unavailable" in MODEL_JS
-    assert "restart_state_unavailable" in MODEL_JS
-    assert "restart_failed" in MODEL_JS
+    assert "restart_unavailable" in EN_JS
+    assert "restart_state_unavailable" in EN_JS
+    assert "restart_failed" in EN_JS
     assert "scrollIntoView" in PANEL_JS
 
 
@@ -140,6 +150,9 @@ def test_m4a_support_center_and_diagnostics_contracts() -> None:
         "Preparing diagnostics...",
         "Diagnostics report downloaded.",
         "Only administrators can download diagnostics.",
+    ):
+        assert text in EN_JS
+    for text in (
         'data-action="open-support"',
         'data-action="copy-email"',
         'data-action="download-diagnostics"',
@@ -154,7 +167,7 @@ def test_m4a_support_center_and_diagnostics_contracts() -> None:
         "diagnostics_download_failed",
         "unauthorized",
     ):
-        assert code in MODEL_JS
+        assert code in EN_JS
     assert "DIAGNOSTICS_COMMAND" in PANEL_JS
     assert "is_admin === true" in PANEL_JS
 
@@ -167,3 +180,32 @@ def test_m4a_support_center_and_diagnostics_contracts() -> None:
     assert "youtube" not in support_section.lower()
     assert "user manual" not in support_section.lower()
     assert "https://" not in support_section
+
+
+def test_panel_copy_moved_to_english_catalog() -> None:
+    """Panel and model keep no inline interface copy."""
+    assert "const STRINGS" not in PANEL_JS
+    assert "this._strings" in PANEL_JS
+    assert "ERROR_MESSAGES" not in MODEL_JS
+    assert "RESTART_ERROR_MESSAGES" not in MODEL_JS
+    assert "DIAGNOSTICS_ERROR_MESSAGES" not in MODEL_JS
+    translations = sorted(
+        path.name
+        for path in (FRONTEND / "translations").iterdir()
+        if path.is_file()
+    )
+    assert translations == ["en.js"]
+
+
+def test_i18n_framework_resolves_hass_language_with_fallback() -> None:
+    """The panel resolves hass.language and falls back to English."""
+    assert 'export const DEFAULT_LANGUAGE = "en";' in I18N_JS
+    assert 'export const SUPPORTED_LANGUAGES = Object.freeze(["en"]);' in I18N_JS
+    assert "export function resolveLanguageTag(hass)" in I18N_JS
+    assert "export function normalizeLanguage(value)" in I18N_JS
+    assert "export function createTranslator(" in I18N_JS
+    assert "export { mergeCatalogs };" in I18N_JS
+    assert "resolveLanguageTag" in PANEL_JS
+    assert "normalizeLanguage" in PANEL_JS
+    assert "createTranslator" in PANEL_JS
+    assert "_syncLanguage(hass)" in PANEL_JS
