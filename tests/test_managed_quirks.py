@@ -10,6 +10,7 @@ import pytest
 
 from custom_components.ezaiot import managed_quirks as mq
 from custom_components.ezaiot.const import (
+    BACKUP_DIRNAME,
     MANAGED_QUIRK_DIRNAME,
     MANAGED_QUIRK_SUBDIRNAME,
     MANIFEST_FILENAME,
@@ -18,6 +19,19 @@ from custom_components.ezaiot.const import (
 )
 
 VERSION = "1.2.0"
+
+
+class _SimulatedPowerLoss(BaseException):
+    """Abort a deployment without running its in-process rollback."""
+
+
+def _transaction_residue(tmp_path: Path) -> list[str]:
+    managed = mq.managed_directory_path(tmp_path)
+    return [
+        entry.name
+        for entry in managed.iterdir()
+        if entry.name.startswith(mq._DEPLOY_JOURNAL_DIRNAME)
+    ]
 
 
 def _package(
@@ -290,3 +304,116 @@ def test_deploy_reports_invalid_directory(tmp_path: Path) -> None:
         mq.deploy_package(tmp_path, _package())
 
     assert managed.read_text(encoding="utf-8") == "user file"
+
+
+@pytest.mark.parametrize("crash_at", [1, 2, 3])
+def test_interrupted_initial_deploy_recovers_and_retry_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    crash_at: int,
+) -> None:
+    """A first deployment interrupted by power loss leaves no stray files."""
+    managed = mq.managed_directory_path(tmp_path)
+    assert mq.ensure_managed_directory(tmp_path) is mq.DirectoryStatus.READY
+    user_file = managed / "user_notes.txt"
+    user_file.write_text("mine", encoding="utf-8")
+    real_atomic_write = mq._atomic_write
+    calls = 0
+
+    def crashing_atomic_write(path: Path, data: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == crash_at:
+            raise _SimulatedPowerLoss
+        real_atomic_write(path, data)
+
+    monkeypatch.setattr(mq, "_atomic_write", crashing_atomic_write)
+    package = _package(
+        files={"rti_a.py": "a\n", "rti_b.py": "b\n"}
+    )
+
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.deploy_package(tmp_path, package)
+
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+
+    # Reading after restart recovers the pre-deployment state.
+    assert mq.read_manifest(tmp_path) is None
+    assert list(managed.glob("*.py")) == []
+    assert not (managed / MANIFEST_FILENAME).exists()
+    assert not (managed / BACKUP_DIRNAME).exists()
+    assert _transaction_residue(tmp_path) == []
+    assert user_file.read_text(encoding="utf-8") == "mine"
+
+    # Retrying the same deployment must not hit an unmanaged file conflict.
+    deployed = mq.deploy_package(tmp_path, package)
+    assert mq.read_manifest(tmp_path) == deployed
+    assert (managed / "rti_a.py").read_text(encoding="utf-8") == "a\n"
+    assert (managed / "rti_b.py").read_text(encoding="utf-8") == "b\n"
+    assert not (managed / BACKUP_DIRNAME).exists()
+    assert _transaction_residue(tmp_path) == []
+
+
+@pytest.mark.parametrize("crash_at", [2, 3])
+def test_interrupted_upgrade_recovers_previous_package_and_retry_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    crash_at: int,
+) -> None:
+    """A partial upgrade is rolled back to a valid package before retrying."""
+    managed = mq.managed_directory_path(tmp_path)
+    mq.deploy_package(
+        tmp_path, _package(version="1.1.0", files={"rti_a.py": "v1-a"})
+    )
+    v12 = mq.deploy_package(
+        tmp_path,
+        _package(
+            version="1.2.0",
+            files={"rti_a.py": "v2-a", "rti_b.py": "v2-b"},
+        ),
+    )
+    user_file = managed / "user_notes.txt"
+    user_file.write_text("mine", encoding="utf-8")
+    old_backup = mq.read_backup_manifest(tmp_path)
+    assert old_backup is not None
+    assert old_backup.version == "1.1.0"
+
+    real_atomic_write = mq._atomic_write
+    calls = 0
+
+    def crashing_atomic_write(path: Path, data: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == crash_at:
+            raise _SimulatedPowerLoss
+        real_atomic_write(path, data)
+
+    monkeypatch.setattr(mq, "_atomic_write", crashing_atomic_write)
+    v13_package = _package(
+        version="1.3.0",
+        files={"rti_a.py": "v3-a", "rti_c.py": "v3-c"},
+    )
+
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.deploy_package(tmp_path, v13_package)
+
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    assert (managed / "rti_a.py").read_text(encoding="utf-8") == "v3-a"
+
+    # Restart recovery restores the complete previous package and backup.
+    assert mq.read_manifest(tmp_path) == v12
+    assert (managed / "rti_a.py").read_text(encoding="utf-8") == "v2-a"
+    assert (managed / "rti_b.py").read_text(encoding="utf-8") == "v2-b"
+    assert not (managed / "rti_c.py").exists()
+    assert mq.read_backup_manifest(tmp_path) == old_backup
+    assert _transaction_residue(tmp_path) == []
+    assert user_file.read_text(encoding="utf-8") == "mine"
+
+    upgraded = mq.deploy_package(tmp_path, v13_package)
+    assert mq.read_manifest(tmp_path) == upgraded
+    assert (managed / "rti_a.py").read_text(encoding="utf-8") == "v3-a"
+    assert (managed / "rti_c.py").read_text(encoding="utf-8") == "v3-c"
+    assert not (managed / "rti_b.py").exists()
+    assert mq.read_backup_manifest(tmp_path) == v12
+    assert user_file.read_text(encoding="utf-8") == "mine"
+    assert _transaction_residue(tmp_path) == []

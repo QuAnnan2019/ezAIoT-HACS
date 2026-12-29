@@ -45,6 +45,19 @@ def _backup_root(tmp_path: Path) -> Path:
     return mq.managed_directory_path(tmp_path) / BACKUP_DIRNAME
 
 
+class _SimulatedPowerLoss(BaseException):
+    """Abort a deployment without running its in-process rollback."""
+
+
+def _transaction_residue(tmp_path: Path) -> list[str]:
+    managed = mq.managed_directory_path(tmp_path)
+    return [
+        entry.name
+        for entry in managed.iterdir()
+        if entry.name.startswith(mq._DEPLOY_JOURNAL_DIRNAME)
+    ]
+
+
 def _backup_names(tmp_path: Path) -> set[str]:
     return {entry.name for entry in _backup_root(tmp_path).iterdir()}
 
@@ -415,3 +428,177 @@ def test_read_backup_manifest_handles_missing_or_invalid_paths(
     mq.deploy_package(tmp_path, _v13())
     (_backup_root(tmp_path) / "rti_old.py").unlink()
     assert mq.read_backup_manifest(tmp_path) is None
+
+
+def test_interrupted_upgrade_after_commit_completes_backup_on_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Power loss after the manifest commit still leaves a valid backup."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    real_write_backup = mq._write_backup_dir
+
+    def crashing_write_backup(
+        managed_dir: Path,
+        manifest: mq.ManagedManifest,
+        files: dict[str, bytes],
+    ) -> None:
+        if manifest.version == "1.3.0":
+            raise _SimulatedPowerLoss
+        real_write_backup(managed_dir, manifest, files)
+
+    monkeypatch.setattr(mq, "_write_backup_dir", crashing_write_backup)
+
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.deploy_package(tmp_path, _v14())
+
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    monkeypatch.setattr(mq, "_write_backup_dir", real_write_backup)
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.4.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.3.0"
+    assert _backup_names(tmp_path) == {
+        BACKUP_MANIFEST_FILENAME,
+        "rti_new.py",
+        "rti_shared.py",
+    }
+    assert (_backup_root(tmp_path) / "rti_shared.py").read_text(
+        encoding="utf-8"
+    ) == "v2\n"
+    assert _residual_temp_names(tmp_path) == []
+    assert _transaction_residue(tmp_path) == []
+
+
+def test_recovery_after_backup_retire_interruption_restores_one_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery replaces a retired backup and removes rotation leftovers."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    real_write_backup = mq._write_backup_dir
+    managed = mq.managed_directory_path(tmp_path)
+
+    def interrupted_backup(
+        managed_dir: Path,
+        manifest: mq.ManagedManifest,
+        files: dict[str, bytes],
+    ) -> None:
+        if manifest.version == "1.3.0":
+            retired = managed_dir / f"{BACKUP_DIRNAME}.old-interrupted"
+            (managed_dir / BACKUP_DIRNAME).rename(retired)
+            raise _SimulatedPowerLoss
+        real_write_backup(managed_dir, manifest, files)
+
+    monkeypatch.setattr(mq, "_write_backup_dir", interrupted_backup)
+
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.deploy_package(tmp_path, _v14())
+
+    assert not _backup_root(tmp_path).exists()
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    monkeypatch.setattr(mq, "_write_backup_dir", real_write_backup)
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.4.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.3.0"
+    assert _backup_names(tmp_path) == {
+        BACKUP_MANIFEST_FILENAME,
+        "rti_new.py",
+        "rti_shared.py",
+    }
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v3\n"
+    assert _residual_temp_names(tmp_path) == []
+    assert _transaction_residue(tmp_path) == []
+
+
+def test_interrupted_rollback_recovers_current_package_and_retry_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A partially restored backup rolls back to the active package."""
+    mq.deploy_package(tmp_path, _v12())
+    current = mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    real_atomic_write = mq._atomic_write
+    calls = 0
+
+    def crashing_atomic_write(path: Path, data: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise _SimulatedPowerLoss
+        real_atomic_write(path, data)
+
+    monkeypatch.setattr(mq, "_atomic_write", crashing_atomic_write)
+
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.rollback_package(tmp_path)
+
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    assert mq.read_manifest(tmp_path) == current
+    assert (managed / "rti_new.py").read_text(encoding="utf-8") == "new\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v2\n"
+    assert not (managed / "rti_old.py").exists()
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+    assert _transaction_residue(tmp_path) == []
+
+    restored = mq.rollback_package(tmp_path)
+    assert restored.version == "1.2.0"
+    assert mq.read_manifest(tmp_path) == restored
+    assert (managed / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v1\n"
+    assert not (managed / "rti_new.py").exists()
+    swapped = mq.read_backup_manifest(tmp_path)
+    assert swapped is not None
+    assert swapped.version == "1.3.0"
+    assert _residual_temp_names(tmp_path) == []
+    assert _transaction_residue(tmp_path) == []
+
+
+def test_interrupted_rollback_after_commit_completes_backup_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery finishes rotating the replaced package into the backup."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    real_write_backup = mq._write_backup_dir
+    managed = mq.managed_directory_path(tmp_path)
+
+    def crashing_write_backup(
+        managed_dir: Path,
+        manifest: mq.ManagedManifest,
+        files: dict[str, bytes],
+    ) -> None:
+        if manifest.version == "1.3.0":
+            raise _SimulatedPowerLoss
+        real_write_backup(managed_dir, manifest, files)
+
+    monkeypatch.setattr(mq, "_write_backup_dir", crashing_write_backup)
+
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.rollback_package(tmp_path)
+
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    monkeypatch.setattr(mq, "_write_backup_dir", real_write_backup)
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.2.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.3.0"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v1\n"
+    assert not (managed / "rti_new.py").exists()
+    assert (_backup_root(tmp_path) / "rti_shared.py").read_text(
+        encoding="utf-8"
+    ) == "v2\n"
+    assert _residual_temp_names(tmp_path) == []
+    assert _transaction_residue(tmp_path) == []
