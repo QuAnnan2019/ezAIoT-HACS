@@ -178,3 +178,29 @@ def test_release_checklist_documents_placeholders_and_steps() -> None:
         "未执行",
     ):
         assert token in checklist
+
+
+def test_readme_describes_release_candidate_install_and_limitations() -> None:
+    """README covers HACS install, YAML, known gaps and local docs links."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for token in (
+        "Release candidate (0.1.0)",
+        "HACS",
+        "custom repository",
+        "2026.11",
+        "Update entity",
+        "configuration.yaml",
+        "/config/zha_quirks/ezaiot/",
+        "not implemented yet",
+        "scripts/validate_release.py",
+        "docs/release-checklist.md",
+        "docs/i18n.md",
+        "docs/accessibility-performance.md",
+        "docs/quirk-release.md",
+        "docs/diagnostics.md",
+        "docs/quirk-self-report.md",
+        "docs/api-status.md",
+        "docs/PRD.md",
+        "AGENTS.md",
+    ):
+        assert token in readme
