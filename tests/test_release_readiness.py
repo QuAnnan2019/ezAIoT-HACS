@@ -111,6 +111,10 @@ def test_release_validator_check_only_and_strict_options(
     )
     assert strict.returncode == 1
     assert "pre-release placeholder remains" in strict.stderr
+    assert (
+        "manifest.json documentation/issue_tracker/codeowners "
+        "still use your-org placeholders"
+    ) in strict.stderr
 
 
 def test_release_validator_reports_structural_errors(
@@ -162,7 +166,8 @@ def test_release_checklist_documents_placeholders_and_steps() -> None:
         encoding="utf-8"
     )
     for token in (
-        "your-org",
+        "https://github.com/RtiTek/ezAIoT-HACS",
+        "@RtiTek",
         "QUIRK_RELEASE_REPOSITORY",
         "(placeholder)",
         "Rti-Tek",

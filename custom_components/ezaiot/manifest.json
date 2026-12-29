@@ -1,12 +1,12 @@
 {
   "domain": "ezaiot",
   "name": "ezAIoT",
-  "codeowners": ["@your-org"],
+  "codeowners": ["@RtiTek"],
   "config_flow": true,
   "dependencies": ["panel_custom", "websocket_api"],
-  "documentation": "https://github.com/your-org/ezaiot-hacs",
+  "documentation": "https://github.com/RtiTek/ezAIoT-HACS",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/your-org/ezaiot-hacs/issues",
+  "issue_tracker": "https://github.com/RtiTek/ezAIoT-HACS/issues",
   "requirements": [],
   "version": "0.1.0"
 }

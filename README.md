@@ -47,10 +47,9 @@ is English-only in this release.
 ## Install with HACS
 
 1. In HACS open **Integrations**, use the three-dot menu to open
-   **Custom repositories**, paste this repository's GitHub URL once it is
-   published, choose **Integration** as the category, and add it. The
-   manifest URLs are currently `your-org` placeholders; see the
-   [release checklist](docs/release-checklist.md).
+   **Custom repositories**, paste
+   `https://github.com/RtiTek/ezAIoT-HACS`, choose **Integration** as the
+   category, and add it.
 2. Search for **ezAIoT** in HACS, download it, and restart Home Assistant.
    HACS cannot execute integration setup, so the first installation must go
    through a restart.
@@ -156,8 +155,7 @@ unverified browser checks are recorded in
 
 - Real Home Assistant, Raspberry Pi, physical device, browser and GitHub
   validation remain pending.
-- `manifest.json` documentation, issue tracker and codeowners use
-  `your-org` placeholders. Brand PNGs and `assets/icon.svg` are provisional.
+- Brand PNGs and `assets/icon.svg` are provisional.
 - `QUIRK_RELEASE_REPOSITORY` is empty; device identification currently uses
   the temporary manufacturer rule `Rti-Tek`; the Amazon link uses a
   placeholder URL; support response time contains `(placeholder)`.

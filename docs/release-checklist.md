@@ -57,9 +57,12 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
 
 ## 发布前必须替换的占位项
 
+集成仓库已确定为 `https://github.com/RtiTek/ezAIoT-HACS`；
+`manifest.json` 的 `documentation`、`issue_tracker` 和 `codeowners`
+分别指向该仓库、其 Issues 页面和 `@RtiTek`，不再属于待替换占位项。
+
 | 项目 | 当前占位 | 位置与替换要求 |
 |---|---|---|
-| 集成仓库地址与维护者 | `https://github.com/your-org/ezaiot-hacs`、`@your-org` | `manifest.json` 的 `documentation`、`issue_tracker`、`codeowners`；替换为正式 GitHub 仓库与团队/账号 |
 | 品牌素材 | demo 中暂定的 `R.` PNG 与根目录 `assets/icon.svg` | `custom_components/ezaiot/brand/` 四张 PNG 与 `assets/icon.svg`；正式发布前由品牌方提供并替换 |
 | Quirk Release 来源 | `QUIRK_RELEASE_REPOSITORY = ""` | `const.py`；填写真实 `owner/repository` 并确认 Release 清单格式后，Update/安装才能在线获取 |
 | 权威设备与型号清单 | 临时按 `manufacturer == "Rti-Tek"` 识别 | `device_status.py` 与 Quirk 清单；待正式型号映射与 12 个 Quirk 文件确认后替换 |
@@ -79,9 +82,9 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
 状态：**未执行**。目标是全新或可回退的 Home Assistant 2026.11+ 环境；
 树莓派测试实例和设备真机验证另行记录实际结果。
 
-1. 用正式 GitHub 仓库地址替换占位项后，在 HACS 的 Integrations 页面
-   通过三点菜单进入 **Custom repositories**，粘贴仓库 URL，类别选择
-   **Integration**，添加自定义仓库。
+1. 在 HACS 的 Integrations 页面通过三点菜单进入
+   **Custom repositories**，粘贴 `https://github.com/RtiTek/ezAIoT-HACS`，
+   类别选择 **Integration**，添加自定义仓库。
 2. 搜索 ezAIoT，在 HACS 中下载，然后重启 Home Assistant。HACS 下载阶段
    不能执行集成 setup，首次安装必须经过重启。
 3. 进入 **Settings > Devices & services > Add integration**，搜索并添加

@@ -34,15 +34,15 @@ def test_manifest_metadata() -> None:
     assert manifest["iot_class"] == "local_polling"
     assert manifest["requirements"] == []
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
-    assert manifest["documentation"].startswith("https://github.com/")
-    assert manifest["issue_tracker"].startswith("https://github.com/")
-    assert manifest["issue_tracker"].endswith("/issues")
-    assert isinstance(manifest["codeowners"], list)
-    assert manifest["codeowners"]
-    for owner in manifest["codeowners"]:
-        assert re.fullmatch(
-            r"@[A-Za-z0-9-]+(?:/[A-Za-z0-9._-]+)?", owner
-        )
+    assert (
+        manifest["documentation"]
+        == "https://github.com/RtiTek/ezAIoT-HACS"
+    )
+    assert (
+        manifest["issue_tracker"]
+        == "https://github.com/RtiTek/ezAIoT-HACS/issues"
+    )
+    assert manifest["codeowners"] == ["@RtiTek"]
 
 
 def test_brand_icons_are_valid_pngs() -> None:
