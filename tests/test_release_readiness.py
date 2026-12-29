@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import shutil
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from types import ModuleType
 
@@ -39,6 +41,96 @@ def _load_validator() -> ModuleType:
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _write_png(path: Path, size: int) -> None:
+    def chunk(marker: bytes, data: bytes) -> bytes:
+        checksum = zlib.crc32(marker + data)
+        return (
+            struct.pack(">I", len(data))
+            + marker
+            + data
+            + struct.pack(">I", checksum)
+        )
+
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    row = b"\x00" + b"\x00" * (size * 3)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(row * size))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _clear_other_placeholders(repo: Path) -> None:
+    brand = repo / "custom_components" / "ezaiot" / "brand"
+    for name, size in {
+        "icon.png": 256,
+        "icon@2x.png": 512,
+        "dark_icon.png": 256,
+        "dark_icon@2x.png": 512,
+    }.items():
+        _write_png(brand / name, size)
+
+    const_path = repo / "custom_components" / "ezaiot" / "const.py"
+    const_text = const_path.read_text(encoding="utf-8")
+    const_text = const_text.replace(
+        'QUIRK_RELEASE_REPOSITORY: Final = ""',
+        'QUIRK_RELEASE_REPOSITORY: Final = "Rti-Tek/ezaiot-quirks"',
+    )
+    const_path.write_text(const_text, encoding="utf-8")
+
+    model_path = (
+        repo
+        / "custom_components"
+        / "ezaiot"
+        / "frontend"
+        / "panel-model.js"
+    )
+    model_path.write_text(
+        model_path.read_text(encoding="utf-8").replace(
+            "AMAZON_PLACEHOLDER_URL", "AMAZON_PRODUCT_URL"
+        ),
+        encoding="utf-8",
+    )
+
+    en_js_path = (
+        repo
+        / "custom_components"
+        / "ezaiot"
+        / "frontend"
+        / "translations"
+        / "en.js"
+    )
+    en_js_path.write_text(
+        en_js_path.read_text(encoding="utf-8").replace(
+            "(placeholder)", ""
+        ),
+        encoding="utf-8",
+    )
+    (repo / "LICENSE").write_text("Test license.\n", encoding="utf-8")
+
+
+def _run_check_only(
+    repo: Path, *, strict: bool
+) -> subprocess.CompletedProcess[str]:
+    args = [
+        sys.executable,
+        str(SCRIPT),
+        "--root",
+        str(repo),
+        "--check-only",
+    ]
+    if strict:
+        args.append("--strict")
+    return subprocess.run(
+        args,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def test_release_validator_cli_passes_and_rehearses_package(
@@ -115,6 +207,93 @@ def test_release_validator_check_only_and_strict_options(
         "manifest.json documentation/issue_tracker/codeowners "
         "still use your-org placeholders"
     ) in strict.stderr
+
+
+def test_release_validator_warns_for_demo_icon_and_temporary_device_rule(
+    tmp_path: Path,
+) -> None:
+    """Current demo SVG and manufacturer rule are reported as placeholders."""
+    repo = _copy_repo(tmp_path)
+    result = _run_check_only(repo, strict=False)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "WARN: assets/icon.svg is still the provisional demo icon"
+        in result.stdout
+    )
+    assert (
+        "WARN: device_status.py still uses the provisional Rti-Tek "
+        "manufacturer rule"
+    ) in result.stdout
+
+
+def test_strict_keeps_demo_icon_and_temporary_device_rule_blocked(
+    tmp_path: Path,
+) -> None:
+    """Each placeholder blocks strict independently after other cleanup."""
+    repo = _copy_repo(tmp_path)
+    _clear_other_placeholders(repo)
+
+    strict = _run_check_only(repo, strict=True)
+    assert strict.returncode == 1
+    placeholder_errors = [
+        line
+        for line in strict.stderr.splitlines()
+        if "pre-release placeholder remains:" in line
+    ]
+    assert placeholder_errors == [
+        "ERROR: pre-release placeholder remains: assets/icon.svg is still "
+        "the provisional demo icon",
+        "ERROR: pre-release placeholder remains: device_status.py still "
+        "uses the provisional Rti-Tek manufacturer rule",
+    ]
+
+    svg_path = repo / "assets" / "icon.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        "<title>ezAIoT</title><text>Rti-Tek</text></svg>\n",
+        encoding="utf-8",
+    )
+    after_svg = _run_check_only(repo, strict=True)
+    assert after_svg.returncode == 1
+    assert "assets/icon.svg" not in after_svg.stderr
+    assert (
+        "pre-release placeholder remains: device_status.py still uses the "
+        "provisional Rti-Tek manufacturer rule"
+    ) in after_svg.stderr
+
+    device_status_path = (
+        repo / "custom_components" / "ezaiot" / "device_status.py"
+    )
+    source = device_status_path.read_text(encoding="utf-8")
+    old_constant = 'PROVISIONAL_EZAIOT_MANUFACTURER: Final = "Rti-Tek"'
+    assert old_constant in source
+    source = source.replace(
+        old_constant,
+        'SUPPORTED_MODELS_BY_MANUFACTURER: Final = {\n'
+        '    "Rti-Tek": frozenset({"STHZB"}),\n'
+        "}",
+    )
+    old_rule = (
+        "    del model\n"
+        "    return manufacturer == PROVISIONAL_EZAIOT_MANUFACTURER"
+    )
+    assert old_rule in source
+    source = source.replace(
+        old_rule,
+        "    return model in SUPPORTED_MODELS_BY_MANUFACTURER.get(\n"
+        '        manufacturer or "", frozenset()\n'
+        "    )",
+    )
+    device_status_path.write_text(source, encoding="utf-8")
+
+    after_device = _run_check_only(repo, strict=True)
+    assert after_device.returncode == 0, (
+        after_device.stdout + after_device.stderr
+    )
+    assert "Release validation passed: version 0.1.0, 0 warning(s)." in (
+        after_device.stdout
+    )
 
 
 def test_release_validator_reports_structural_errors(
