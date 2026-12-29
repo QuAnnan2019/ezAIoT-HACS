@@ -437,24 +437,32 @@ def _write_backup_dir(
         if backup_root.exists():
             retired = managed_dir / f"{BACKUP_DIRNAME}.old-{uuid4().hex}"
             os.replace(backup_root, retired)
-            _fsync_directory(managed_dir)
         try:
             os.replace(staging, backup_root)
             _fsync_directory(managed_dir)
-        except Exception:
+        except Exception as exc:
             if retired is not None and retired.exists():
+                restored = _restore_retired_backup(
+                    managed_dir, backup_root, retired
+                )
+                if not restored:
+                    raise QuirkDeploymentError(
+                        "quirk_backup_recovery_failed"
+                    ) from exc
+            elif backup_root.exists():
                 try:
-                    os.replace(retired, backup_root)
-                    _fsync_directory(managed_dir)
-                except OSError:
-                    pass
+                    shutil.rmtree(backup_root)
+                except OSError as cleanup_exc:
+                    raise QuirkDeploymentError(
+                        "quirk_backup_recovery_failed"
+                    ) from cleanup_exc
             raise
         staging = None  # type: ignore[assignment]
-        if retired is not None:
-            shutil.rmtree(retired, ignore_errors=True)
-            _fsync_directory(managed_dir)
-            retired = None
-        _cleanup_backup_leftovers(managed_dir)
+        try:
+            _cleanup_backup_leftovers(managed_dir)
+        except Exception:
+            # Retired copies are no longer the canonical backup.
+            pass
     except QuirkDeploymentError:
         raise
     except OSError as exc:
@@ -464,12 +472,70 @@ def _write_backup_dir(
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def _restore_retired_backup(
+    managed_dir: Path, backup_root: Path, retired: Path
+) -> bool:
+    """Restore a retired backup even when a replacement directory exists."""
+    try:
+        _read_backup_from_directory(retired)
+    except QuirkDeploymentError:
+        return False
+    displaced: Path | None = None
+    try:
+        if backup_root.exists():
+            displaced = managed_dir / f"{BACKUP_DIRNAME}.failed-{uuid4().hex}"
+            os.replace(backup_root, displaced)
+        os.replace(retired, backup_root)
+    except OSError:
+        # Keep whichever complete backup is still reachable. If moving the
+        # old one failed after displacing the new one, put the new one back.
+        if (
+            displaced is not None
+            and displaced.exists()
+            and not backup_root.exists()
+        ):
+            try:
+                os.replace(displaced, backup_root)
+            except OSError:
+                pass
+        return False
+    if displaced is not None and displaced.exists():
+        try:
+            shutil.rmtree(displaced, ignore_errors=True)
+        except OSError:
+            pass
+    try:
+        _fsync_directory(managed_dir)
+    except OSError:
+        # The old backup is at its canonical path. The caller reports the
+        # rotation failure, while the next read can still use this backup.
+        pass
+    return True
+
+
+def _backup_root_is_verified(managed_dir: Path) -> bool:
+    """Return whether the canonical backup is a complete verified package."""
+    try:
+        _read_backup_package(managed_dir)
+    except QuirkDeploymentError:
+        return False
+    return True
+
+
 def _cleanup_backup_leftovers(managed_dir: Path) -> None:
-    """Remove temporary backup directories left by an interrupted rotation."""
-    prefixes = (f"{BACKUP_DIRNAME}.tmp-", f"{BACKUP_DIRNAME}.old-")
+    """Remove backup staging and, when safe, retired or displaced copies."""
+    canonical_ready = _backup_root_is_verified(managed_dir)
+    prefixes = [f"{BACKUP_DIRNAME}.tmp-"]
+    if canonical_ready:
+        prefixes.extend(
+            [
+                f"{BACKUP_DIRNAME}.old-",
+                f"{BACKUP_DIRNAME}.failed-",
+            ]
+        )
     removed = False
     for entry in managed_dir.iterdir():
-        if not entry.name.startswith(prefixes):
+        if not entry.name.startswith(tuple(prefixes)):
             continue
         if entry.is_symlink() or not entry.is_dir():
             continue
@@ -477,6 +543,44 @@ def _cleanup_backup_leftovers(managed_dir: Path) -> None:
         removed = True
     if removed:
         _fsync_directory(managed_dir)
+
+
+def _cleanup_backup_leftovers_safely(managed_dir: Path) -> None:
+    """Best-effort cleanup after the active and backup packages commit."""
+    try:
+        _cleanup_backup_leftovers(managed_dir)
+    except Exception:
+        # Retired directories are outside the canonical backup path. Cleanup
+        # failure must not undo a committed active package or backup.
+        pass
+
+
+def _find_retired_backup(
+    managed_dir: Path,
+    *,
+    manifest: ManagedManifest | None = None,
+    files: Mapping[str, bytes] | None = None,
+) -> Path | None:
+    """Return the exact verified retired directory matching a package."""
+    for entry in sorted(managed_dir.iterdir(), key=lambda item: item.name):
+        if (
+            not entry.name.startswith(f"{BACKUP_DIRNAME}.old-")
+            or entry.is_symlink()
+            or not entry.is_dir()
+        ):
+            continue
+        try:
+            retired_manifest, retired_files = _read_backup_from_directory(
+                entry
+            )
+        except QuirkDeploymentError:
+            continue
+        if manifest is not None and (
+            retired_manifest != manifest or retired_files != files
+        ):
+            continue
+        return entry
+    return None
 
 
 def _read_backup_package(
@@ -500,6 +604,24 @@ def _read_backup_package(
         raise QuirkDeploymentError("backup_unavailable")
     files = _capture_package_files(
         backup_root, manifest, error_code="backup_corrupt"
+    )
+    return manifest, files
+
+
+def _read_backup_from_directory(
+    directory: Path,
+) -> tuple[ManagedManifest, dict[str, bytes]]:
+    """Verify a retired backup directory without changing its name."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise QuirkDeploymentError("backup_corrupt")
+    try:
+        manifest = _read_manifest_file(directory / BACKUP_MANIFEST_FILENAME)
+    except QuirkDeploymentError as exc:
+        raise QuirkDeploymentError("backup_corrupt") from exc
+    if manifest is None:
+        raise QuirkDeploymentError("backup_corrupt")
+    files = _capture_package_files(
+        directory, manifest, error_code="backup_corrupt"
     )
     return manifest, files
 
@@ -844,9 +966,56 @@ def _ensure_recovered_backup(
         except QuirkDeploymentError:
             matches = False
     if matches:
-        _cleanup_backup_leftovers(managed_dir)
+        try:
+            _cleanup_backup_leftovers(managed_dir)
+        except Exception:
+            pass
+        return
+    retired = _find_retired_backup(
+        managed_dir, manifest=previous_manifest, files=previous_files
+    )
+    if retired is not None:
+        _restore_retired_backup_path(managed_dir, retired)
         return
     _write_backup_dir(managed_dir, previous_manifest, previous_files)
+
+
+def _restore_retired_backup_path(managed_dir: Path, retired: Path) -> None:
+    """Restore one already-verified retired backup directory."""
+    backup_root = managed_dir / BACKUP_DIRNAME
+    try:
+        _read_backup_from_directory(retired)
+    except QuirkDeploymentError as exc:
+        raise QuirkDeploymentError("deployment_recovery_failed") from exc
+
+    displaced: Path | None = None
+    try:
+        if backup_root.exists():
+            displaced = managed_dir / f"{BACKUP_DIRNAME}.failed-{uuid4().hex}"
+            os.replace(backup_root, displaced)
+        os.replace(retired, backup_root)
+    except OSError as exc:
+        if (
+            displaced is not None
+            and displaced.exists()
+            and not backup_root.exists()
+        ):
+            try:
+                os.replace(displaced, backup_root)
+            except OSError:
+                pass
+        raise QuirkDeploymentError("deployment_recovery_failed") from exc
+
+    if displaced is not None and displaced.exists():
+        shutil.rmtree(displaced, ignore_errors=True)
+    try:
+        _fsync_directory(managed_dir)
+    except OSError:
+        pass
+    try:
+        _cleanup_backup_leftovers(managed_dir)
+    except OSError:
+        pass
 
 
 def _recover_deployment(managed_dir: Path) -> None:
@@ -859,6 +1028,7 @@ def _recover_deployment(managed_dir: Path) -> None:
     journal = _load_deployment_journal(managed_dir)
     if journal is None:
         _cleanup_transaction_leftovers(managed_dir)
+        _cleanup_backup_leftovers_safely(managed_dir)
         return
     try:
         committed = _active_matches_target(
@@ -874,6 +1044,10 @@ def _recover_deployment(managed_dir: Path) -> None:
                     journal.previous_files,
                 )
         else:
+            if not _backup_root_is_verified(managed_dir):
+                retired = _find_retired_backup(managed_dir)
+                if retired is not None:
+                    _restore_retired_backup_path(managed_dir, retired)
             _rollback_active_from_journal(managed_dir, journal)
         _finalize_deployment_journal(managed_dir)
     except QuirkDeploymentError:
@@ -881,6 +1055,7 @@ def _recover_deployment(managed_dir: Path) -> None:
     except OSError as exc:
         raise QuirkDeploymentError("deployment_recovery_failed") from exc
     _cleanup_transaction_leftovers(managed_dir)
+    _cleanup_backup_leftovers_safely(managed_dir)
 
 
 def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
@@ -900,6 +1075,7 @@ def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
 
         managed_dir = managed_directory_path(config_dir)
         _recover_deployment(managed_dir)
+        _cleanup_backup_leftovers_safely(managed_dir)
         manifest_path = managed_dir / MANIFEST_FILENAME
         old_manifest = _read_manifest_file(manifest_path)
 
@@ -968,6 +1144,13 @@ def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
                     backup_error = exc
                     raise
         except Exception as exc:
+            if (
+                isinstance(exc, QuirkDeploymentError)
+                and str(exc) == "quirk_backup_recovery_failed"
+            ):
+                # Keep the durable journal so a later recovery can reconcile
+                # the backup paths without losing either reachable package.
+                raise
             try:
                 for path, original in backups.items():
                     _restore_paths(path, original)
@@ -983,6 +1166,7 @@ def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
                 if isinstance(exc, QuirkDeploymentError) and str(exc) in {
                     "invalid_backup_path",
                     "quirk_backup_failed",
+                    "quirk_backup_recovery_failed",
                 }:
                     raise
                 raise QuirkDeploymentError("quirk_backup_failed") from exc
@@ -992,6 +1176,7 @@ def deploy_package(config_dir: Path, package: QuirkPackage) -> ManagedManifest:
             _finalize_deployment_journal(managed_dir)
         except OSError:
             pass
+        _cleanup_backup_leftovers_safely(managed_dir)
         return new_manifest
 
 
@@ -1007,6 +1192,7 @@ def rollback_package(config_dir: Path) -> ManagedManifest:
             raise QuirkDeploymentError(f"managed_directory_{status.value}")
         managed_dir = managed_directory_path(config_dir)
         _recover_deployment(managed_dir)
+        _cleanup_backup_leftovers_safely(managed_dir)
         manifest_path = managed_dir / MANIFEST_FILENAME
         current_manifest = _read_manifest_file(manifest_path)
         if current_manifest is None:
@@ -1062,6 +1248,11 @@ def rollback_package(config_dir: Path) -> ManagedManifest:
                 backup_error = exc
                 raise
         except Exception as exc:
+            if (
+                isinstance(exc, QuirkDeploymentError)
+                and str(exc) == "quirk_backup_recovery_failed"
+            ):
+                raise
             try:
                 for path, original in backups.items():
                     _restore_paths(path, original)
@@ -1077,6 +1268,7 @@ def rollback_package(config_dir: Path) -> ManagedManifest:
                 if isinstance(exc, QuirkDeploymentError) and str(exc) in {
                     "invalid_backup_path",
                     "quirk_backup_failed",
+                    "quirk_backup_recovery_failed",
                 }:
                     raise
                 raise QuirkDeploymentError("quirk_backup_failed") from exc
@@ -1086,4 +1278,5 @@ def rollback_package(config_dir: Path) -> ManagedManifest:
             _finalize_deployment_journal(managed_dir)
         except OSError:
             pass
+        _cleanup_backup_leftovers_safely(managed_dir)
         return backup_manifest

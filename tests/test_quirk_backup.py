@@ -344,6 +344,348 @@ def test_upgrade_failure_to_write_backup_restores_previous_package(
     assert _residual_temp_names(tmp_path) == []
 
 
+def test_backup_swap_fsync_failure_restores_original_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure after installing the new backup keeps the old backup."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    real_fsync_directory = mq._fsync_directory
+    failed = False
+
+    def fail_after_backup_swap(directory: Path) -> None:
+        nonlocal failed
+        if (
+            not failed
+            and directory == managed
+            and (managed / BACKUP_DIRNAME).is_dir()
+            and (
+                (managed / BACKUP_DIRNAME / BACKUP_MANIFEST_FILENAME)
+                .read_text(encoding="utf-8")
+                .find('\"version\":\"1.3.0\"')
+                >= 0
+            )
+            and list(managed.glob(f"{BACKUP_DIRNAME}.old-*"))
+        ):
+            failed = True
+            raise OSError("directory sync failed")
+        real_fsync_directory(directory)
+
+    monkeypatch.setattr(mq, "_fsync_directory", fail_after_backup_swap)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="quirk_backup_failed"):
+        mq.deploy_package(tmp_path, _v14())
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.3.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+    assert (_backup_root(tmp_path) / "rti_shared.py").read_text(
+        encoding="utf-8"
+    ) == "v1\n"
+    assert not any(
+        entry.name.startswith(f"{BACKUP_DIRNAME}.failed-")
+        for entry in managed.iterdir()
+    )
+    assert _residual_temp_names(tmp_path) == []
+
+
+def test_backup_retire_fsync_failure_keeps_original_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure after retiring the old backup restores its canonical path."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    real_fsync_directory = mq._fsync_directory
+    failed = False
+
+    def fail_after_retire(directory: Path) -> None:
+        nonlocal failed
+        retired = list(managed.glob(f"{BACKUP_DIRNAME}.old-*"))
+        if not failed and directory == managed and retired:
+            failed = True
+            raise OSError("directory sync failed after retire")
+        real_fsync_directory(directory)
+
+    monkeypatch.setattr(mq, "_fsync_directory", fail_after_retire)
+
+    with pytest.raises(mq.QuirkDeploymentError, match="quirk_backup_failed"):
+        mq.deploy_package(tmp_path, _v14())
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.3.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.2.0"
+    assert not any(
+        entry.name.startswith(f"{BACKUP_DIRNAME}.old-")
+        for entry in managed.iterdir()
+    )
+    assert _backup_names(tmp_path) == {
+        BACKUP_MANIFEST_FILENAME,
+        "rti_old.py",
+        "rti_shared.py",
+    }
+    assert _residual_temp_names(tmp_path) == []
+
+
+def test_backup_cleanup_failure_after_commit_keeps_new_package_and_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cleanup failure after commit does not roll back active files."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    real_rmtree = mq.shutil.rmtree
+    failed = False
+
+    def fail_retired_cleanup(
+        path: Path, *args: object, **kwargs: object
+    ) -> None:
+        nonlocal failed
+        candidate = Path(path)
+        if (
+            not failed
+            and candidate.parent == managed
+            and candidate.name.startswith(f"{BACKUP_DIRNAME}.old-")
+            and candidate.exists()
+        ):
+            failed = True
+            raise _SimulatedPowerLoss
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mq.shutil, "rmtree", fail_retired_cleanup)
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.deploy_package(tmp_path, _v14())
+
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    monkeypatch.setattr(mq.shutil, "rmtree", real_rmtree)
+    deployed = mq.read_manifest(tmp_path)
+    assert deployed is not None
+    assert deployed.version == "1.4.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.3.0"
+    assert _transaction_residue(tmp_path) == []
+    assert _residual_temp_names(tmp_path) == []
+
+
+def test_recovery_selects_matching_retired_backup_among_multiple(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery restores the verified matching old directory, not sorted[0]."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+
+    corrupt = managed / f"{BACKUP_DIRNAME}.old-aaa-corrupt"
+    corrupt.mkdir()
+    (corrupt / BACKUP_MANIFEST_FILENAME).write_text(
+        "{not json", encoding="utf-8"
+    )
+    matching = managed / f"{BACKUP_DIRNAME}.old-zzz-matching"
+    matching.mkdir()
+    (matching / BACKUP_MANIFEST_FILENAME).write_bytes(
+        (managed / mq.MANIFEST_FILENAME).read_bytes()
+    )
+    for source in managed.glob("*.py"):
+        (matching / source.name).write_bytes(source.read_bytes())
+
+    real_write_backup = mq._write_backup_dir
+
+    def crash_before_backup(
+        managed_dir: Path,
+        manifest: mq.ManagedManifest,
+        files: dict[str, bytes],
+    ) -> None:
+        if manifest.version == "1.3.0":
+            raise _SimulatedPowerLoss
+        real_write_backup(managed_dir, manifest, files)
+
+    monkeypatch.setattr(mq, "_write_backup_dir", crash_before_backup)
+    with pytest.raises(_SimulatedPowerLoss):
+        mq.deploy_package(tmp_path, _v14())
+    monkeypatch.setattr(mq, "_write_backup_dir", real_write_backup)
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.4.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.3.0"
+    assert (managed / BACKUP_DIRNAME / "rti_shared.py").read_text(
+        encoding="utf-8"
+    ) == "v2\n"
+    assert _residual_temp_names(tmp_path) == []
+    assert _transaction_residue(tmp_path) == []
+
+
+def test_failed_backup_cleanup_is_removed_on_next_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A displaced backup left by failed cleanup is removed once safe."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    real_fsync_directory = mq._fsync_directory
+    fail_swap = True
+
+    def fail_after_backup_swap(directory: Path) -> None:
+        nonlocal fail_swap
+        if (
+            fail_swap
+            and directory == managed
+            and (managed / BACKUP_DIRNAME).is_dir()
+            and (
+                (managed / BACKUP_DIRNAME / BACKUP_MANIFEST_FILENAME)
+                .read_text(encoding="utf-8")
+                .find('\"version\":\"1.3.0\"')
+                >= 0
+            )
+            and list(managed.glob(f"{BACKUP_DIRNAME}.old-*"))
+        ):
+            fail_swap = False
+            raise OSError("directory sync failed")
+        real_fsync_directory(directory)
+
+    real_rmtree = mq.shutil.rmtree
+    fail_failed_cleanup = True
+
+    def fail_failed_rmtree(
+        path: Path, *args: object, **kwargs: object
+    ) -> None:
+        nonlocal fail_failed_cleanup
+        candidate = Path(path)
+        if (
+            fail_failed_cleanup
+            and candidate.parent == managed
+            and candidate.name.startswith(f"{BACKUP_DIRNAME}.failed-")
+        ):
+            fail_failed_cleanup = False
+            raise OSError("failed backup cleanup error")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mq, "_fsync_directory", fail_after_backup_swap)
+    monkeypatch.setattr(mq.shutil, "rmtree", fail_failed_rmtree)
+    with pytest.raises(mq.QuirkDeploymentError, match="quirk_backup_failed"):
+        mq.deploy_package(tmp_path, _v14())
+
+    failed_dirs = list(managed.glob(f"{BACKUP_DIRNAME}.failed-*"))
+    assert failed_dirs
+    assert mq.read_backup_manifest(tmp_path) is not None
+    assert mq.read_backup_manifest(tmp_path).version == "1.2.0"  # type: ignore[union-attr]
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.3.0"
+    assert not list(managed.glob(f"{BACKUP_DIRNAME}.failed-*"))
+
+
+def test_cleanup_preserves_only_reachable_failed_backup(
+    tmp_path: Path,
+) -> None:
+    """Cleanup keeps a failed copy while no canonical backup exists."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    failed = managed / f"{BACKUP_DIRNAME}.failed-only"
+    _backup_root(tmp_path).rename(failed)
+
+    mq.read_manifest(tmp_path)
+
+    assert failed.is_dir()
+    assert (failed / BACKUP_MANIFEST_FILENAME).is_file()
+    assert (failed / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+
+
+def test_backup_recovery_failure_journal_resolves_on_next_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery failure keeps the journal and later settles deterministically."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    backup_root = _backup_root(tmp_path)
+    real_fsync_directory = mq._fsync_directory
+    fsync_failed = False
+    real_replace = mq.os.replace
+    restore_failed = False
+
+    def fail_after_backup_swap(directory: Path) -> None:
+        nonlocal fsync_failed
+        if (
+            not fsync_failed
+            and directory == managed
+            and backup_root.is_dir()
+            and (
+                (backup_root / BACKUP_MANIFEST_FILENAME)
+                .read_text(encoding="utf-8")
+                .find('\"version\":\"1.3.0\"')
+                >= 0
+            )
+            and list(managed.glob(f"{BACKUP_DIRNAME}.old-*"))
+        ):
+            fsync_failed = True
+            raise OSError("directory sync failed")
+        real_fsync_directory(directory)
+
+    def fail_retired_restore(source: object, target: object) -> None:
+        nonlocal restore_failed
+        source_path = Path(source)
+        target_path = Path(target)
+        if (
+            not restore_failed
+            and target_path == backup_root
+            and source_path.name.startswith(f"{BACKUP_DIRNAME}.old-")
+        ):
+            restore_failed = True
+            raise OSError("cannot restore retired backup")
+        real_replace(source, target)
+
+    monkeypatch.setattr(mq, "_fsync_directory", fail_after_backup_swap)
+    monkeypatch.setattr(mq.os, "replace", fail_retired_restore)
+
+    with pytest.raises(
+        mq.QuirkDeploymentError, match="quirk_backup_recovery_failed"
+    ):
+        mq.deploy_package(tmp_path, _v14())
+
+    # The committed active package and journal remain for deterministic
+    # recovery; nothing is silently marked complete.
+    stored = json.loads(
+        (managed / mq.MANIFEST_FILENAME).read_text(encoding="utf-8")
+    )
+    assert stored["version"] == "1.4.0"
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    monkeypatch.setattr(mq, "_fsync_directory", real_fsync_directory)
+    monkeypatch.setattr(mq.os, "replace", real_replace)
+
+    real_finalize = mq._finalize_deployment_journal
+
+    def fail_finalize(managed_dir: Path) -> None:
+        raise OSError("journal finalize failed")
+
+    monkeypatch.setattr(mq, "_finalize_deployment_journal", fail_finalize)
+    assert mq.read_manifest(tmp_path) is None
+    assert _transaction_residue(tmp_path) == [mq._DEPLOY_JOURNAL_DIRNAME]
+    monkeypatch.setattr(mq, "_finalize_deployment_journal", real_finalize)
+
+    active = mq.read_manifest(tmp_path)
+    assert active is not None
+    assert active.version == "1.4.0"
+    backup = mq.read_backup_manifest(tmp_path)
+    assert backup is not None
+    assert backup.version == "1.3.0"
+    assert (managed / "rti_shared.py").read_text(encoding="utf-8") == "v3\n"
+    assert _transaction_residue(tmp_path) == []
+    assert _residual_temp_names(tmp_path) == []
+
+
 def test_backup_path_occupied_by_file_is_rejected_and_rolled_back(
     tmp_path: Path,
 ) -> None:
