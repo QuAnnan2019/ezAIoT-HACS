@@ -36,6 +36,7 @@ from .quirk_source import (
     QuirkSourceStatus,
     async_get_quirk_source,
 )
+from .restart_manager import confirmed_new_process, current_process_token
 
 _LOGGER = logging.getLogger(__name__)
 _STORE_KEY: Final = "ezaiot.quirk_update_state"
@@ -71,6 +72,7 @@ class QuirkUpdateService:
         hass: Any,
         source_loader: QuirkSourceLoader | None = None,
         store: Any | None = None,
+        process_token: str | None = None,
     ) -> None:
         """Create the service with injectable source and storage."""
         self._hass = hass
@@ -83,6 +85,7 @@ class QuirkUpdateService:
             private=True,
             atomic_writes=True,
         )
+        self._process_token = process_token or current_process_token()
         self._lock = asyncio.Lock()
         self._installed_version: str | None = None
         self._latest: LatestRelease | None = None
@@ -156,7 +159,7 @@ class QuirkUpdateService:
         return _remove
 
     async def async_initialize(self) -> None:
-        """Load the installed manifest and settle prior restart state."""
+        """Load the manifest and settle restart state across a new process."""
         manifest = await self._hass.async_add_executor_job(
             read_manifest, self._config_dir
         )
@@ -170,18 +173,43 @@ class QuirkUpdateService:
             stored = None
         if not isinstance(stored, dict):
             stored = {}
-        if stored.get("restart_required") is True:
-            # Integration setup in a new process means the requested restart
-            # occurred; a deployed update no longer awaits its restart.
-            self._restart_required = False
+        restart_required = stored.get("restart_required") is True
+        self._restart_required = restart_required
+        if not restart_required:
+            return
+
+        stored_token = stored.get("process_token")
+        if confirmed_new_process(stored_token, self._process_token):
+            # Only a valid token from another process proves the restart.
             try:
                 await self._store.async_save(
                     {"restart_required": False, "pending_version": None}
                 )
-            except Exception:  # noqa: BLE001 - migration is best effort
+            except Exception:  # noqa: BLE001 - keep restart marker
                 _LOGGER.warning("Unable to update persisted Quirk update state")
-        else:
-            self._restart_required = False
+            else:
+                self._restart_required = False
+            return
+
+        if stored_token == self._process_token:
+            # A config-entry reload or resetup is still the same process.
+            return
+
+        # Missing or invalid evidence cannot prove a new process. Preserve the
+        # marker and record this process so a later restart can be confirmed.
+        pending_version = stored.get("pending_version")
+        if not isinstance(pending_version, str):
+            pending_version = None
+        try:
+            await self._store.async_save(
+                {
+                    "restart_required": True,
+                    "pending_version": pending_version,
+                    "process_token": self._process_token,
+                }
+            )
+        except Exception:  # noqa: BLE001 - migration is best effort
+            _LOGGER.warning("Unable to update persisted Quirk update state")
 
     async def async_check(self) -> None:
         """Check the configured Quirk source for the latest Release."""
@@ -284,6 +312,7 @@ class QuirkUpdateService:
                         {
                             "restart_required": True,
                             "pending_version": deployed.version,
+                            "process_token": self._process_token,
                         }
                     )
                 except Exception as exc:  # noqa: BLE001 - roll back safely

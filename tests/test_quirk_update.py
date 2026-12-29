@@ -38,6 +38,8 @@ from custom_components.ezaiot.quirk_update import (
 )
 
 QUIRK_NAME = "rti_tek_sthzb.py"
+TOKEN_A = "a" * 64
+TOKEN_B = "b" * 64
 
 
 class FakeHass:
@@ -159,16 +161,23 @@ async def _never_called(hass: object) -> QuirkSourceResult:
 def test_initialize_reads_manifest_and_clears_restart_required(
     tmp_path: Path,
 ) -> None:
-    """Setup records the installed version and settles a prior restart."""
+    """A new process records the installed version and clears restart need."""
     _deploy_base(tmp_path)
 
     async def scenario() -> None:
         hass = FakeHass(tmp_path)
         store = FakeStore(
-            {"restart_required": True, "pending_version": "1.2.0"}
+            {
+                "restart_required": True,
+                "pending_version": "1.2.0",
+                "process_token": TOKEN_A,
+            }
         )
         service = QuirkUpdateService(
-            hass, source_loader=_never_called, store=store
+            hass,
+            source_loader=_never_called,
+            store=store,
+            process_token=TOKEN_B,
         )
 
         await service.async_initialize()
@@ -185,6 +194,87 @@ def test_initialize_reads_manifest_and_clears_restart_required(
         assert store.saved == [
             {"restart_required": False, "pending_version": None}
         ]
+
+    asyncio.run(scenario())
+
+
+def test_initialize_keeps_restart_required_on_same_process_resetup(
+    tmp_path: Path,
+) -> None:
+    """Unloading and setting up again in the same process keeps the marker."""
+    _deploy_base(tmp_path)
+
+    async def scenario() -> None:
+        hass = FakeHass(tmp_path)
+        store = FakeStore(
+            {
+                "restart_required": True,
+                "pending_version": "1.2.0",
+                "process_token": TOKEN_A,
+            }
+        )
+        for _ in range(2):
+            service = QuirkUpdateService(
+                hass,
+                source_loader=_never_called,
+                store=store,
+                process_token=TOKEN_A,
+            )
+            await service.async_initialize()
+            assert service.restart_required is True
+
+        assert store.saved == []
+        assert store.data == {
+            "restart_required": True,
+            "pending_version": "1.2.0",
+            "process_token": TOKEN_A,
+        }
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stored_token", [None, "invalid"])
+def test_initialize_keeps_restart_without_process_evidence(
+    tmp_path: Path, stored_token: object
+) -> None:
+    """Missing or invalid evidence is preserved and seeded for a later boot."""
+    _deploy_base(tmp_path)
+
+    async def scenario() -> None:
+        hass = FakeHass(tmp_path)
+        stored: dict[str, object] = {
+            "restart_required": True,
+            "pending_version": "1.2.0",
+        }
+        if stored_token is not None:
+            stored["process_token"] = stored_token
+        store = FakeStore(stored)
+        service = QuirkUpdateService(
+            hass,
+            source_loader=_never_called,
+            store=store,
+            process_token=TOKEN_A,
+        )
+
+        await service.async_initialize()
+
+        assert service.restart_required is True
+        assert store.saved == [
+            {
+                "restart_required": True,
+                "pending_version": "1.2.0",
+                "process_token": TOKEN_A,
+            }
+        ]
+
+        restarted = QuirkUpdateService(
+            hass,
+            source_loader=_never_called,
+            store=store,
+            process_token=TOKEN_B,
+        )
+        await restarted.async_initialize()
+        assert restarted.restart_required is False
 
     asyncio.run(scenario())
 
@@ -221,26 +311,71 @@ def test_initialize_tolerates_missing_or_broken_state(
     asyncio.run(scenario())
 
 
-def test_initialize_restart_clear_save_failure_is_best_effort(
+def test_initialize_restart_clear_save_failure_keeps_marker(
     tmp_path: Path,
 ) -> None:
-    """Failing to persist the cleared restart flag does not break setup."""
+    """A failed clear write preserves the marker in memory and storage."""
     _deploy_base(tmp_path)
 
     async def scenario() -> None:
         hass = FakeHass(tmp_path)
         store = FakeStore(
-            {"restart_required": True},
+            {
+                "restart_required": True,
+                "pending_version": "1.2.0",
+                "process_token": TOKEN_A,
+            },
             save_error=RuntimeError("disk full"),
         )
         service = QuirkUpdateService(
-            hass, source_loader=_never_called, store=store
+            hass,
+            source_loader=_never_called,
+            store=store,
+            process_token=TOKEN_B,
         )
 
         await service.async_initialize()
 
         assert service.installed_version == "1.2.0"
-        assert service.restart_required is False
+        assert service.restart_required is True
+        assert store.saved == []
+
+        store.save_error = None
+        retry = QuirkUpdateService(
+            hass,
+            source_loader=_never_called,
+            store=store,
+            process_token=TOKEN_B,
+        )
+        await retry.async_initialize()
+        assert retry.restart_required is False
+        assert store.data == {
+            "restart_required": False,
+            "pending_version": None,
+        }
+
+    asyncio.run(scenario())
+
+
+def test_initialize_token_seed_failure_keeps_marker(tmp_path: Path) -> None:
+    """Legacy evidence cannot be recorded when the store write fails."""
+    _deploy_base(tmp_path)
+
+    async def scenario() -> None:
+        store = FakeStore(
+            {"restart_required": True, "pending_version": "1.2.0"},
+            save_error=RuntimeError("disk full"),
+        )
+        service = QuirkUpdateService(
+            FakeHass(tmp_path),
+            source_loader=_never_called,
+            store=store,
+            process_token=TOKEN_A,
+        )
+
+        await service.async_initialize()
+
+        assert service.restart_required is True
         assert store.saved == []
 
     asyncio.run(scenario())
@@ -452,6 +587,7 @@ def test_install_deploys_checked_release_and_marks_restart(
             hass,
             source_loader=SequenceLoader(_ok(release)),
             store=store,
+            process_token=TOKEN_A,
         )
         await service.async_initialize()
         await service.async_check()
@@ -481,7 +617,11 @@ def test_install_deploys_checked_release_and_marks_restart(
         assert service.source_status is QuirkSourceStatus.OK
         assert service.last_error is None
         assert store.saved == [
-            {"restart_required": True, "pending_version": "1.3.0"}
+            {
+                "restart_required": True,
+                "pending_version": "1.3.0",
+                "process_token": TOKEN_A,
+            }
         ]
         active = mq.read_manifest(tmp_path)
         assert active is not None

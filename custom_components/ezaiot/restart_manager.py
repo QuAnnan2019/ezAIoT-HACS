@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -16,6 +18,9 @@ _LOGGER = logging.getLogger(__name__)
 _STORE_KEY: Final = "ezaiot.restart_state"
 _STORE_VERSION: Final = 1
 _MAX_TIMESTAMP_LENGTH: Final = 64
+_PROCESS_TOKEN_BYTES: Final = 32
+_PROCESS_TOKEN_LENGTH: Final = _PROCESS_TOKEN_BYTES * 2
+_PROCESS_TOKEN_ATTRIBUTE: Final = "_ezaiot_process_token"
 
 
 def _utc_now() -> str:
@@ -31,13 +36,36 @@ def _clean_timestamp(value: object) -> str | None:
     return cleaned
 
 
+def _valid_process_token(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == _PROCESS_TOKEN_LENGTH
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def current_process_token() -> str:
+    """Return a random token shared by setups in this Python process."""
+    token = getattr(sys, _PROCESS_TOKEN_ATTRIBUTE, None)
+    if isinstance(token, str) and _valid_process_token(token):
+        return token
+    token = secrets.token_hex(_PROCESS_TOKEN_BYTES)
+    setattr(sys, _PROCESS_TOKEN_ATTRIBUTE, token)
+    return token
+
+
+def confirmed_new_process(stored_token: object, current_token: str) -> bool:
+    """Return whether valid persisted evidence came from another process."""
+    return _valid_process_token(stored_token) and stored_token != current_token
+
+
 @dataclass(frozen=True, slots=True)
 class RestartState:
     """Restart request metadata that is safe to expose to the panel.
 
     requested_at is set while an accepted restart request is waiting for the
-    process to restart. Setup in the next process moves it to last_restart_at,
-    so a completed request never remains "requested" forever.
+    process to restart. Setup in a confirmed next process moves it to
+    last_restart_at, so a completed request never remains "requested" forever.
     """
 
     requested_at: str | None = None
@@ -66,7 +94,12 @@ class RestartRequestError(ValueError):
 class RestartManager:
     """Persist and serialize operator-triggered Home Assistant restarts."""
 
-    def __init__(self, hass: Any, store: Any | None = None) -> None:
+    def __init__(
+        self,
+        hass: Any,
+        store: Any | None = None,
+        process_token: str | None = None,
+    ) -> None:
         self._hass = hass
         self._store = store or Store(
             hass,
@@ -75,6 +108,7 @@ class RestartManager:
             private=True,
             atomic_writes=True,
         )
+        self._process_token = process_token or current_process_token()
         self._lock = asyncio.Lock()
         self._state = RestartState()
 
@@ -85,8 +119,9 @@ class RestartManager:
     async def async_initialize(self) -> RestartState:
         """Load persisted restart state and settle a completed request.
 
-        Integration setup runs after Home Assistant has started, so a stored
-        requested_at from a previous process means the restart happened.
+        A request is completed only when its persisted process token proves
+        that setup is running in a different process. The same process may
+        re-run setup during a config-entry reload or after a resetup.
         """
         try:
             stored = await self._store.async_load()
@@ -98,15 +133,31 @@ class RestartManager:
 
         requested = _clean_timestamp(stored.get("requested_at"))
         last = _clean_timestamp(stored.get("last_restart_at"))
+        stored_token = stored.get("process_token")
         if requested is not None:
-            last = requested
-            requested = None
-            try:
-                await self._store.async_save(
-                    {"requested_at": None, "last_restart_at": last}
-                )
-            except Exception:  # noqa: BLE001 - migration is best effort
-                _LOGGER.warning("Unable to update persisted restart state")
+            if confirmed_new_process(stored_token, self._process_token):
+                try:
+                    await self._store.async_save(
+                        {"requested_at": None, "last_restart_at": requested}
+                    )
+                except Exception:  # noqa: BLE001 - keep pending state
+                    _LOGGER.warning("Unable to update persisted restart state")
+                else:
+                    last = requested
+                    requested = None
+            elif stored_token != self._process_token:
+                # Missing or invalid evidence cannot prove a new process.
+                # Keep the request pending and record this process on retry.
+                try:
+                    await self._store.async_save(
+                        {
+                            "requested_at": requested,
+                            "last_restart_at": last,
+                            "process_token": self._process_token,
+                        }
+                    )
+                except Exception:  # noqa: BLE001 - migration is best effort
+                    _LOGGER.warning("Unable to update persisted restart state")
 
         self._state = RestartState(
             requested_at=requested,
@@ -136,6 +187,7 @@ class RestartManager:
                     {
                         "requested_at": new_state.requested_at,
                         "last_restart_at": new_state.last_restart_at,
+                        "process_token": self._process_token,
                     }
                 )
             except Exception as exc:  # noqa: BLE001 - report a safe error code

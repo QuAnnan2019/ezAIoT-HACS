@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,11 +22,17 @@ from custom_components.ezaiot.const import (
     DATA_QUIRK_SOURCE_STATUS,
     DATA_QUIRK_UPDATE_SERVICE,
     DATA_RESTART_MANAGER,
+    DATA_RESTART_STATE,
     DOMAIN,
     PLATFORMS,
 )
 from custom_components.ezaiot.quirk_source import QuirkSourceStatus
 from custom_components.ezaiot.restart_manager import RestartState
+
+TOKEN_A = "a" * 64
+TOKEN_B = "b" * 64
+REQUESTED_AT = "2026-12-28T04:00:00+00:00"
+PREVIOUS_RESTART_AT = "2026-12-20T01:02:03+00:00"
 
 
 class FakeConfigEntries:
@@ -49,6 +56,33 @@ class FakeConfigEntries:
         self.calls.append("unload_platforms")
         self.unloaded.append((entry.entry_id, tuple(platforms)))
         return self.unload_result
+
+
+class MemoryStore:
+    """Persisted storage shared across resetups and simulated processes."""
+
+    def __init__(self, data: dict[str, object]) -> None:
+        self.data: object = data
+        self.saved: list[object] = []
+
+    async def async_load(self) -> object:
+        return self.data
+
+    async def async_save(self, data: object) -> None:
+        self.saved.append(data)
+        self.data = data
+
+
+class SetupHass:
+    """Minimal Home Assistant double for real setup service wiring."""
+
+    def __init__(self, config_dir: Any, entries: FakeConfigEntries) -> None:
+        self.data: dict[str, Any] = {}
+        self.config = SimpleNamespace(config_dir=str(config_dir))
+        self.config_entries = entries
+
+    async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+        return func(*args)
 
 
 def _patch_integration(
@@ -179,3 +213,109 @@ def test_unload_failure_keeps_domain_state_and_panel(
     assert hass.data[DOMAIN] is domain_data
     assert domain_data[DATA_ENTRIES] == {"entry-1"}
     assert len(config_entries.unloaded) == 1
+
+
+def test_resetup_keeps_restart_markers_until_new_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Integration resetup retains markers; only a new process clears them."""
+    restart_store = MemoryStore(
+        {
+            "requested_at": REQUESTED_AT,
+            "last_restart_at": PREVIOUS_RESTART_AT,
+            "process_token": TOKEN_A,
+        }
+    )
+    update_store = MemoryStore(
+        {
+            "restart_required": True,
+            "pending_version": "1.2.0",
+            "process_token": TOKEN_A,
+        }
+    )
+    stores = {
+        "ezaiot.restart_state": restart_store,
+        "ezaiot.quirk_update_state": update_store,
+    }
+
+    def provide_store(
+        hass: object,
+        version: int,
+        key: str,
+        *,
+        private: bool,
+        atomic_writes: bool,
+    ) -> MemoryStore:
+        assert version == 1
+        assert private is True
+        assert atomic_writes is True
+        return stores[key]
+
+    async def no_op(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    def no_op_sync(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    token = [TOKEN_A]
+    monkeypatch.setattr(restart_manager, "Store", provide_store)
+    monkeypatch.setattr(quirk_update, "Store", provide_store)
+    monkeypatch.setattr(
+        restart_manager, "current_process_token", lambda: token[0]
+    )
+    monkeypatch.setattr(
+        quirk_update, "current_process_token", lambda: token[0]
+    )
+    monkeypatch.setattr(
+        quirk_lifecycle, "async_initialize_managed_quirks", no_op
+    )
+    monkeypatch.setattr(panel, "async_register_panel", no_op)
+    monkeypatch.setattr(panel, "async_remove_panel", no_op_sync)
+    monkeypatch.setattr(
+        websocket, "async_register_websocket_commands", no_op_sync
+    )
+    monkeypatch.setattr(
+        quirk_update, "async_start_update_tracking", no_op_sync
+    )
+    monkeypatch.setattr(
+        quirk_update, "async_stop_update_tracking", no_op_sync
+    )
+
+    entry = SimpleNamespace(entry_id="entry-1")
+    for _ in range(2):
+        hass = SetupHass(tmp_path, FakeConfigEntries([]))
+        assert asyncio.run(ezaiot.async_setup_entry(hass, entry)) is True
+        assert (
+            hass.data[DOMAIN][DATA_RESTART_STATE].requested_at
+            == REQUESTED_AT
+        )
+        assert (
+            hass.data[DOMAIN][DATA_QUIRK_UPDATE_SERVICE].restart_required
+            is True
+        )
+        assert asyncio.run(ezaiot.async_unload_entry(hass, entry)) is True
+
+    assert restart_store.saved == []
+    assert update_store.saved == []
+
+    token[0] = TOKEN_B
+    restarted_hass = SetupHass(tmp_path, FakeConfigEntries([]))
+    assert (
+        asyncio.run(ezaiot.async_setup_entry(restarted_hass, entry)) is True
+    )
+    assert restarted_hass.data[DOMAIN][DATA_RESTART_STATE] == RestartState(
+        requested_at=None,
+        last_restart_at=REQUESTED_AT,
+    )
+    assert (
+        restarted_hass.data[DOMAIN][
+            DATA_QUIRK_UPDATE_SERVICE
+        ].restart_required
+        is False
+    )
+    assert restart_store.saved == [
+        {"requested_at": None, "last_restart_at": REQUESTED_AT}
+    ]
+    assert update_store.saved == [
+        {"restart_required": False, "pending_version": None}
+    ]
