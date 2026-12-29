@@ -152,8 +152,11 @@ Update 服务操作错误（`QuirkUpdateError.code`）：
 - `*.py`：当前受管 Quirk 文件；
 - `.ezaiot-manifest.json`：当前受管文件清单（版本、文件名、大小、SHA-256）；
 - `.ezaiot-backup/manifest.json` 与 `.ezaiot-backup/*.py`：上一份受管包；
+- `.ezaiot-deploy/`：部署事务的持久化撤销日志，记录目标清单、旧清单与
+  旧包文件；读取清单或再次部署时用于完成提交或恢复旧包；
 - `.ezaiot-backup.tmp-*`、`.ezaiot-backup.old-*`：备份旋转期间的临时目录，
-  正常完成后清理。
+  正常完成后清理；`.ezaiot-deploy.tmp-*` / `.ezaiot-deploy.done-*` 等
+  中断残留由下次恢复清理。
 
 部署规则：
 
@@ -162,11 +165,14 @@ Update 服务操作错误（`QuirkUpdateError.code`）：
    `previous_package_corrupt` 拒绝升级，不覆盖现场。
 3. 新文件名若与不受管的用户文件冲突，以 `unmanaged_file_conflict`
    拒绝；用户文件与目录外文件始终不受影响。
-4. 通过临时文件与 `os.replace` 原子替换受管文件、删除旧清单中不再
-   存在的受管文件，并原子更新清单；期间任何失败都会恢复旧文件与旧清单
-   （`quirk_deployment_failed`；恢复也失败时报
-   `quirk_deployment_rollback_failed`）。
-5. 成功后把上一版原子旋转为唯一备份；备份路径被普通文件或符号链接
+4. 修改活跃文件前先持久化并原子发布撤销日志；随后通过临时文件与
+   `os.replace` 替换受管文件、删除旧清单中不再存在的受管文件，并更新
+   清单。清单与全部目标文件均通过校验后视为提交成功；未提交时重启后
+   由 `read_manifest()` 或下一次部署恢复旧包或首次部署前状态。进程内
+   失败仍立即恢复并报 `quirk_deployment_failed`；恢复也失败时报
+   `quirk_deployment_rollback_failed`。
+5. 成功后把上一版原子旋转为唯一备份；若提交后中断，恢复时补齐备份
+   旋转并清理残留。备份路径被普通文件或符号链接
    占用时报 `invalid_backup_path`，写入失败时报 `quirk_backup_failed`，
    两种情况都会把活跃文件回滚到旧版本并保留原备份。
 6. 只保留一份上一版备份；每次升级覆盖更早的备份。
@@ -198,11 +204,21 @@ setup 时初始化，提供以下只读状态：
 
 `async_initialize()` 读取本地 manifest 与私有 Store
 `ezaiot.quirk_update_state`（`Store(..., private=True,
-atomic_writes=True)`）。若存储中 `restart_required` 为 `true`，集成下次
-setup 时视为上次请求的重启已经完成，将内存状态置为 `false` 并尽力写回
-`{"restart_required": false, "pending_version": null}`。当前不区分 HA 重启
-与同一进程内的配置项重载，两者都会触发 setup。存储读写异常只记录警告，
-不阻塞集成启动。Store 不保存设备、用户或文件内容。
+atomic_writes=True)`。`QuirkUpdateService` 与 `RestartManager` 在当前 Python
+进程首次构造时会共享一个保存在进程内存中的随机令牌；该令牌在同一进程的
+多次 setup、配置项重载和 resetup 中保持不变，真正启动新进程后重新生成。
+令牌不依赖 PID，避免进程号复用造成误判，也不写入日志或对外接口。
+
+当存储中 `restart_required` 为 `true` 时，`async_initialize()` 仅在持久化
+令牌格式有效且与当前进程令牌不同时，确认上次请求的重启已进入新进程，再
+写回 `{"restart_required": false, "pending_version": null}`；只有该写入
+成功后，内存中的 `restart_required` 才置为 `false`。同一进程内重载或
+resetup 读到相同令牌时保留重启标记。合法令牌缺失或损坏时无法证明已经
+重启，因此保留标记，并尽力在不改变标记的前提下写入当前进程令牌，供后续
+真正重启后判定；若写入失败，内存标记仍保持为 `true`。存储读写异常只记录
+警告，不阻塞集成启动，也不会把失败当作清除成功。Store 不保存设备、用户
+或文件内容。`RestartManager` 的 `requested_at` 使用同一份进程令牌证据，
+同进程 resetup 不会把待处理重启请求转入 `last_restart_at`。
 
 `async_check()` 由 `asyncio.Lock` 串行化：
 
@@ -216,7 +232,8 @@ setup 时视为上次请求的重启已经完成，将内存状态置为 `false`
 `async_install(version=None)` 在同一把锁内执行。没有可用更新或版本不匹配
 时直接拒绝；随后置 `in_progress = true` 并通知监听者，在 executor 中部署
 文件；部署成功后向 Store 写入
-`{"restart_required": true, "pending_version": 已部署版本}`。部署失败时报
+`{"restart_required": true, "pending_version": 已部署版本,
+"process_token": 当前进程令牌}`。部署失败时报
 `quirk_install_failed`，原有文件、已安装版本与可用更新保持不变。Store
 写入失败时调用 `rollback_package` 恢复旧包并报
 `quirk_update_state_unavailable`；若连回滚也失败，则重新读取本地 manifest
@@ -275,14 +292,19 @@ UP-07 签名机制尚未实现。当前完整性依赖：仅通过 HTTPS 访问�
   下载大小与状态码、超限、网络异常，全部使用假会话，不联网；
 - `tests/test_quirk_source.py`：未配置短路、配置解析、错误隔离与日志脱敏；
 - `tests/test_quirk_backup.py`：首次部署、升级备份、仅保留上一版、回滚交换、
-  损坏/缺失/冲突/写入失败与备份路径异常；
-- `tests/test_quirk_update.py`：初始化与重启状态清除、版本比较、说明截断、
-  检查失败保留更新、安装成功、部署失败、存储失败回滚、回滚失败
-  状态报告、并发安装、监听器隔离与 6 小时周期调度；
+  部署/回滚中断后的事务恢复、备份旋转中断、损坏/缺失/冲突/写入失败与
+  备份路径异常；
+- `tests/test_quirk_update.py`：跨进程清除重启标记、同进程 resetup 保留、
+  缺失/损坏令牌与写入失败保留、版本比较、说明截断、检查失败保留更新、
+  安装成功、部署失败、存储失败回滚、回滚失败状态报告、并发安装、监听器
+  隔离与 6 小时周期调度；
+- `tests/test_restart_manager.py`：跨进程完成重启请求、同进程保留请求、
+  缺失/损坏令牌与清除写入失败保留、请求先持久化后调用服务及失败回滚；
 - `tests/test_update_entity.py`：实体属性与原生状态、安装委托与错误映射、
   监听器生命周期、平台注册及原生重启需求提示；
-- `tests/test_setup_entry.py`：服务初始化、平台转发、周期跟踪、面板与
-  WebSocket 注册顺序及卸载失败保护。
+- `tests/test_setup_entry.py`：服务初始化、同进程卸载后重新 setup 保留重启
+  状态、新进程初始化清除状态、平台转发、周期跟踪、面板与 WebSocket 注册
+  顺序及卸载失败保护。
 
 尚未验证：
 
@@ -290,6 +312,8 @@ UP-07 签名机制尚未实现。当前完整性依赖：仅通过 HTTPS 访问�
   返回字段的线上差异；`QUIRK_RELEASE_REPOSITORY` 当前为空。
 - 未在真实 Home Assistant 2026.11.2 实例中验证 Update 实体注册、前端
   Update 卡片显示、原生重启提示与 `restart_required` 属性合并。
+- 未在真实 Home Assistant 实例中执行进程重启与配置项重载；跨进程判定目前
+  由单元测试和 setup 集成测试中的进程令牌模拟验证。
 - 未在真实 ZHA 环境验证替换 `.py` 后重载 ZHA 是否足以加载新 Quirk，或
   必须重启 HA；当前提示以重启 HA 为准。
 - 未在树莓派真实 HA/真机环境验证；未验证面板侧更新提示（尚未接入）。
