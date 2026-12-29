@@ -650,6 +650,57 @@ test("step 3 polling advances to step 4 when the Quirk loads", async () => {
   assert.ok(html.includes("Reconfigure →"));
 });
 
+test("polling skips re-render when the payload is unchanged", async () => {
+  let response = basePayload();
+  const panel = new EzaiotPanel();
+  Object.defineProperty(panel, "isConnected", {
+    value: true,
+    configurable: true,
+  });
+  panel._hass = {
+    connected: true,
+    callWS: async () => response,
+  };
+  await panel._loadStatus();
+
+  const originalRender = panel._render.bind(panel);
+  let renders = 0;
+  panel._render = () => {
+    renders += 1;
+    originalRender();
+  };
+
+  await panel._poll();
+  assert.equal(renders, 0);
+
+  response = basePayload({
+    devices: [device({ name: "Changed valve" })],
+  });
+  await panel._poll();
+  assert.equal(renders, 1);
+});
+
+test("polling pauses while the tutorial dialog is open", async () => {
+  let calls = 0;
+  const panel = new EzaiotPanel();
+  Object.defineProperty(panel, "isConnected", {
+    value: true,
+    configurable: true,
+  });
+  panel._hass = {
+    connected: true,
+    callWS: async () => {
+      calls += 1;
+      return basePayload();
+    },
+  };
+  await panel._loadStatus();
+  calls = 0;
+  panel._tutorialOpen = true;
+  await panel._poll();
+  assert.equal(calls, 0);
+});
+
 test("recheck calls ezaiot/recheck after the initial status load", async () => {
   const calls = [];
   const panel = new EzaiotPanel();
@@ -722,6 +773,8 @@ test("tutorial dialog renders four steps and closes back to the guide", async ()
   assert.ok(dialogHtml.includes('role="dialog"'));
   assert.ok(dialogHtml.includes('aria-modal="true"'));
   assert.ok(dialogHtml.includes('aria-labelledby="ezaiot-tutorial-title"'));
+  assert.ok(dialogHtml.includes('aria-hidden="true" inert'));
+  assert.ok(dialogHtml.includes('<span aria-hidden="true">✕</span>'));
   assert.ok(dialogHtml.includes("How to edit configuration.yaml"));
   assert.ok(dialogHtml.includes("Open an editor"));
   assert.ok(dialogHtml.includes("/config/configuration.yaml"));
@@ -734,7 +787,79 @@ test("tutorial dialog renders four steps and closes back to the guide", async ()
   panel._closeTutorial();
   const afterClose = panel.shadowRoot.innerHTML;
   assert.equal(afterClose.includes('role="dialog"'), false);
+  assert.equal(afterClose.includes("inert"), false);
   assert.ok(afterClose.includes("Add the ZHA configuration to configuration.yaml"));
+});
+
+test("tutorial dialog closes on Escape and traps Tab focus", () => {
+  const panel = new EzaiotPanel();
+  panel._tutorialOpen = true;
+  let prevented = false;
+  panel._handleDialogKeydown(
+    {
+      key: "Escape",
+      preventDefault: () => {
+        prevented = true;
+      },
+    },
+    null,
+  );
+  assert.equal(prevented, true);
+  assert.equal(panel._tutorialOpen, false);
+  assert.equal(panel._returnFocusToTrigger, true);
+
+  const focused = [];
+  const makeFocusable = (name) => ({
+    getClientRects: () => [{}],
+    focus: () => focused.push(name),
+  });
+  const first = makeFocusable("first");
+  const last = makeFocusable("last");
+  const dialog = {
+    querySelectorAll: () => [first, last],
+    focus: () => focused.push("dialog"),
+  };
+  panel.shadowRoot.activeElement = last;
+  let tabPrevented = false;
+  panel._handleDialogKeydown(
+    {
+      key: "Tab",
+      shiftKey: false,
+      preventDefault: () => {
+        tabPrevented = true;
+      },
+    },
+    dialog,
+  );
+  assert.equal(tabPrevented, true);
+  assert.deepEqual(focused, ["first"]);
+
+  panel.shadowRoot.activeElement = first;
+  focused.length = 0;
+  panel._handleDialogKeydown(
+    {
+      key: "Tab",
+      shiftKey: true,
+      preventDefault: () => {
+        tabPrevented = true;
+      },
+    },
+    dialog,
+  );
+  assert.deepEqual(focused, ["last"]);
+});
+
+test("closing the tutorial returns focus to its trigger", () => {
+  const panel = new EzaiotPanel();
+  const focused = [];
+  const trigger = {
+    focus: () => focused.push("trigger"),
+  };
+  panel.shadowRoot.querySelector = (selector) =>
+    selector === '[data-action="open-tutorial"]' ? trigger : null;
+  panel._returnFocusToTrigger = true;
+  panel._afterRenderFocus();
+  assert.deepEqual(focused, ["trigger"]);
 });
 
 test("polling timer starts once on connect and stops on disconnect", () => {
@@ -752,12 +877,20 @@ async function withDownloadStubs(run) {
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;
   const originalCreateElement = globalThis.document.createElement;
+  const originalSetTimeout = globalThis.window.setTimeout;
+  const timeouts = [];
   const stubs = {
     blobs: [],
     urls: [],
     revoked: [],
     anchors: [],
     clicks: 0,
+    timeouts,
+    flushTimers() {
+      for (const entry of timeouts.splice(0)) {
+        entry.callback();
+      }
+    },
   };
   URL.createObjectURL = (blob) => {
     const url = "blob:ezaiot-diagnostics-" + (stubs.urls.length + 1);
@@ -783,12 +916,17 @@ async function withDownloadStubs(run) {
     stubs.anchors.push(anchor);
     return anchor;
   };
+  globalThis.window.setTimeout = (callback, delay) => {
+    timeouts.push({ callback, delay });
+    return timeouts.length;
+  };
   try {
     await run(stubs);
   } finally {
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
     globalThis.document.createElement = originalCreateElement;
+    globalThis.window.setTimeout = originalSetTimeout;
   }
 }
 
@@ -977,6 +1115,10 @@ test("administrators download the diagnostics JSON", async () => {
       integration_version: "0.1.0",
       marker: "diagnostic-payload-marker",
     });
+    assert.deepEqual(stubs.revoked, []);
+    assert.equal(stubs.timeouts.length, 1);
+    assert.equal(stubs.timeouts[0].delay, 1000);
+    stubs.flushTimers();
     assert.deepEqual(stubs.revoked, ["blob:ezaiot-diagnostics-1"]);
     assert.equal(panel._diagnosticsBusy, false);
     assert.equal(panel._diagnosticsError, null);
@@ -1011,6 +1153,7 @@ test("invalid diagnostics responses never trigger a download", async () => {
       assert.equal(stubs.clicks, 0);
       assert.equal(stubs.blobs.length, 0);
       assert.equal(stubs.revoked.length, 0);
+      assert.equal(stubs.timeouts.length, 0);
       assert.equal(panel._diagnosticsBusy, false);
       assert.equal(
         panel._diagnosticsError,
@@ -1053,6 +1196,7 @@ test("diagnostics failures show messages and allow another attempt", async () =>
 
     await panel._downloadDiagnostics();
     assert.equal(stubs.clicks, 0);
+    assert.equal(stubs.timeouts.length, 0);
     const failure = "Home Assistant could not build the diagnostics report. Try again.";
     assert.equal(panel._diagnosticsError, failure);
     let html = panel.shadowRoot.innerHTML;
@@ -1065,6 +1209,9 @@ test("diagnostics failures show messages and allow another attempt", async () =>
     fail = false;
     await panel._downloadDiagnostics();
     assert.equal(stubs.clicks, 1);
+    assert.equal(stubs.timeouts.length, 1);
+    stubs.flushTimers();
+    assert.deepEqual(stubs.revoked, ["blob:ezaiot-diagnostics-1"]);
     assert.equal(panel._diagnosticsError, null);
     html = panel.shadowRoot.innerHTML;
     assert.equal(html.includes(failure), false);
@@ -1091,6 +1238,8 @@ test("a failed browser download reports an error", async () => {
     await panel._downloadDiagnostics();
 
     assert.equal(stubs.clicks, 0);
+    assert.equal(stubs.timeouts.length, 0);
+    assert.equal(stubs.revoked.length, 0);
     assert.equal(panel._diagnosticsBusy, false);
     assert.equal(
       panel._diagnosticsError,

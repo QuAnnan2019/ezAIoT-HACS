@@ -29,6 +29,8 @@ import {
   resolveLanguageTag,
 } from "./i18n.js";
 
+const DOWNLOAD_URL_REVOKE_DELAY_MS = 1000;
+
 const STYLES = `
   :host {
     display: block;
@@ -53,6 +55,7 @@ const STYLES = `
   .page {
     margin: 0 auto;
     max-width: 1120px;
+    overflow-wrap: anywhere;
     padding: 24px 24px 56px;
   }
   .app-header {
@@ -1292,10 +1295,14 @@ class EzaiotPanel extends HTMLElement {
       const activeIndex = activeStepIndex(status);
       const detail = detailKind(status);
       const banner = this._bannerFor(status);
+      const modalOpen = this._tutorialOpen;
+      const modalBackground = modalOpen
+        ? ' aria-hidden="true" inert'
+        : "";
       this.shadowRoot.innerHTML = `<style>${STYLES}</style>
         <div class="page">
-          ${this._headerHtml(status)}
-          <main>
+          ${this._headerHtml(status, true, modalOpen)}
+          <main${modalBackground}>
             <section class="banner" data-state="${escapeHtml(status.state)}" aria-live="polite">
               <h2>${escapeHtml(banner.title)}</h2>
               <p>${escapeHtml(banner.subtitle)}</p>
@@ -1654,13 +1661,16 @@ class EzaiotPanel extends HTMLElement {
       </div>`;
   }
 
-  _headerHtml(status, showSupport = true) {
+  _headerHtml(status, showSupport = true, backgroundHidden = false) {
     const support = showSupport
       ? `<button type="button" class="support-link" data-role="support-link" data-action="open-support">
           ${escapeHtml(this._strings.emailSupport)}
         </button>`
       : "";
-    return `<header class="app-header">
+    const hidden = backgroundHidden
+      ? ' aria-hidden="true" inert'
+      : "";
+    return `<header class="app-header"${hidden}>
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">e</span>
         <div>
@@ -1750,7 +1760,7 @@ class EzaiotPanel extends HTMLElement {
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ezaiot-tutorial-title" data-role="tutorial-dialog" tabindex="-1">
         <div class="modal-head">
           <h2 id="ezaiot-tutorial-title">${escapeHtml(this._strings.tutorial.title)}</h2>
-          <button type="button" class="icon-btn" data-action="close-tutorial" aria-label="${escapeHtml(this._strings.tutorial.close)}">✕</button>
+          <button type="button" class="icon-btn" data-action="close-tutorial" aria-label="${escapeHtml(this._strings.tutorial.close)}"><span aria-hidden="true">✕</span></button>
         </div>
         <ol class="tutorial-steps">
           <li>
@@ -2082,6 +2092,7 @@ class EzaiotPanel extends HTMLElement {
 
   _triggerJsonDownload(filename, data) {
     let url = null;
+    let downloaded = false;
     try {
       const json = JSON.stringify(data, null, 2);
       const urlApi = globalThis.URL;
@@ -2109,17 +2120,46 @@ class EzaiotPanel extends HTMLElement {
       document.body?.appendChild?.(anchor);
       anchor.click();
       anchor.remove?.();
+      downloaded = true;
       return true;
     } catch (error) {
       return false;
     } finally {
       if (url !== null && typeof globalThis.URL?.revokeObjectURL === "function") {
-        try {
-          globalThis.URL.revokeObjectURL(url);
-        } catch (error) {
-          // Ignore cleanup failures after a download was triggered.
+        if (downloaded) {
+          this._scheduleObjectUrlRevoke(url);
+        } else {
+          this._revokeObjectUrl(url);
         }
       }
+    }
+  }
+
+  _scheduleObjectUrlRevoke(url) {
+    const run = () => this._revokeObjectUrl(url);
+    try {
+      if (
+        typeof globalThis.window !== "undefined" &&
+        typeof globalThis.window.setTimeout === "function"
+      ) {
+        globalThis.window.setTimeout(run, DOWNLOAD_URL_REVOKE_DELAY_MS);
+        return;
+      }
+      if (typeof globalThis.setTimeout === "function") {
+        globalThis.setTimeout(run, DOWNLOAD_URL_REVOKE_DELAY_MS);
+        return;
+      }
+    } catch (error) {
+      // Fall through to immediate cleanup if scheduling fails.
+    }
+    run();
+  }
+
+  _revokeObjectUrl(url) {
+    try {
+      globalThis.URL.revokeObjectURL(url);
+    } catch (error) {
+      // Ignore cleanup failures after a download was triggered.
     }
   }
 

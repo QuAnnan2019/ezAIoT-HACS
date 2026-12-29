@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -209,3 +210,35 @@ def test_i18n_framework_resolves_hass_language_with_fallback() -> None:
     assert "normalizeLanguage" in PANEL_JS
     assert "createTranslator" in PANEL_JS
     assert "_syncLanguage(hass)" in PANEL_JS
+
+
+def test_buttons_and_external_links_are_safe_by_markup() -> None:
+    """Every button declares a type and external links use rel guards."""
+    assert re.search(r'<button(?![^>]*\btype="button")', PANEL_JS) is None
+    assert PANEL_JS.count('target="_blank"') == 1
+    assert PANEL_JS.count('rel="noopener noreferrer"') == 1
+
+
+def test_decorative_icons_and_live_regions_are_hidden_or_announced() -> None:
+    """Decorative glyphs are hidden and status updates use ARIA regions."""
+    for snippet in (
+        '<span class="brand-mark" aria-hidden="true">',
+        '<span class="step-number" aria-hidden="true">',
+        '<span class="auto-dot" aria-hidden="true"></span>',
+        '<span aria-hidden="true">✕</span>',
+        'aria-live="polite"',
+        'role="status"',
+        'role="alert"',
+        'aria-current="step"',
+    ):
+        assert snippet in PANEL_JS
+
+
+def test_tutorial_modal_inerts_background_and_supports_keyboard() -> None:
+    """The open tutorial hides background content and handles focus keys."""
+    assert "this._headerHtml(status, true, modalOpen)" in PANEL_JS
+    assert "<main${modalBackground}>" in PANEL_JS
+    assert 'aria-hidden="true" inert' in PANEL_JS
+    assert "_handleDialogKeydown(event, dialog)" in PANEL_JS
+    assert '_returnFocusToTrigger = true;' in PANEL_JS
+    assert "overflow-wrap: anywhere;" in PANEL_JS
