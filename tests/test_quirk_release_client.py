@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import zipfile
+from collections.abc import AsyncIterator
 from typing import Any
 
 import aiohttp
@@ -14,89 +15,127 @@ import pytest
 
 from custom_components.ezaiot import quirk_release_client as client_module
 from custom_components.ezaiot.const import (
+    RELEASE_CATALOG_NAME,
     RELEASE_MAX_ASSETS,
-    RELEASE_MAX_MANIFEST_BYTES,
     RELEASE_MAX_METADATA_BYTES,
+    RELEASE_MAX_NOTES_LENGTH,
     RELEASE_MAX_PACKAGE_BYTES,
 )
 from custom_components.ezaiot.quirk_release import QuirkReleaseError
 
-REPOSITORY = "Rti-Tek/ezaiot-quirks"
+REPOSITORY = "quannan2019/zigbee-quircks"
 VERSION = "1.2.0"
 TAG = f"v{VERSION}"
-API_URL = (
-    f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
-)
-MANIFEST_NAME = "ezaiot-quirks-manifest-v1.json"
+API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 PACKAGE_NAME = f"ezaiot-zha-managed-quirks-v{VERSION}.zip"
-MANIFEST_URL = (
-    f"https://github.com/{REPOSITORY}/releases/download/{TAG}/{MANIFEST_NAME}"
-)
 PACKAGE_URL = (
     f"https://github.com/{REPOSITORY}/releases/download/{TAG}/{PACKAGE_NAME}"
 )
+OLD_MANIFEST_NAME = "ezaiot-quirks-manifest-v1.json"
 QUIRK_NAME = "rti_tek_sthzb.py"
 QUIRK_CONTENT = b"QUIRK = 1\n"
+RELEASED_AT = "2026-12-28T12:34:56Z"
+BODY = "Improves ezAIoT device support."
 
 
-def _manifest_payload(
-    *, version: str = VERSION, files: dict[str, bytes] | None = None
+def _catalog_payload(
+    files: dict[str, bytes] | None = None,
+    *,
+    quirks: list[dict[str, Any]] | None = None,
+    schema_version: object = 1,
 ) -> dict[str, Any]:
-    files = files or {QUIRK_NAME: QUIRK_CONTENT}
-    first = sorted(files)[0]
-    return {
-        "manifest_version": 1,
-        "version": version,
-        "released_at": "2026-12-28T00:00:00Z",
-        "notes": "Improves ezAIoT device support.",
-        "files": [
+    if quirks is None:
+        files = files if files is not None else {QUIRK_NAME: QUIRK_CONTENT}
+        quirks = [
             {
-                "name": name,
-                "sha256": hashlib.sha256(content).hexdigest(),
-                "size": len(content),
+                "file": name,
+                "manufacturer": "Rti-Tek",
+                "model": "STHZB" if index == 0 else f"MODEL-{index}",
             }
-            for name, content in sorted(files.items())
-        ],
-        "supported_devices": [
-            {"manufacturer": "Rti-Tek", "model": "STHZB", "file": first}
-        ],
-    }
+            for index, name in enumerate(sorted(files))
+        ]
+    return {"schema_version": schema_version, "quirks": quirks}
 
 
-def _zip_bytes(files: dict[str, bytes]) -> bytes:
+def _package_bytes(
+    files: dict[str, bytes] | None = None,
+    *,
+    catalog_payload: object | None = None,
+) -> bytes:
+    files = files if files is not None else {QUIRK_NAME: QUIRK_CONTENT}
+    if catalog_payload is None:
+        catalog_payload = _catalog_payload(files)
+    catalog = json.dumps(catalog_payload).encode("utf-8")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, content in files.items():
+        archive.writestr(RELEASE_CATALOG_NAME, catalog)
+        for name, content in sorted(files.items()):
             archive.writestr(name, content)
     return buffer.getvalue()
 
 
-def _valid_raw() -> dict[str, bytes]:
-    manifest = json.dumps(_manifest_payload()).encode("utf-8")
-    package = _zip_bytes({QUIRK_NAME: QUIRK_CONTENT})
-    return {"manifest": manifest, "package": package}
-
-
 def _release_payload(
-    *, manifest_size: int, package_size: int
+    *,
+    package_size: int,
+    tag: str = TAG,
+    published_at: object = RELEASED_AT,
+    body: object = BODY,
+    assets: object = None,
 ) -> dict[str, Any]:
-    return {
-        "tag_name": TAG,
-        "draft": False,
-        "prerelease": False,
-        "assets": [
-            {
-                "name": MANIFEST_NAME,
-                "size": manifest_size,
-                "browser_download_url": MANIFEST_URL,
-            },
+    if assets is None:
+        assets = [
             {
                 "name": PACKAGE_NAME,
                 "size": package_size,
                 "browser_download_url": PACKAGE_URL,
-            },
-        ],
+            }
+        ]
+    return {
+        "tag_name": tag,
+        "draft": False,
+        "prerelease": False,
+        "published_at": published_at,
+        "body": body,
+        "assets": assets,
     }
+
+
+class FakeContent:
+    """Minimal aiohttp stream reader double with chunk tracking."""
+
+    def __init__(
+        self,
+        body: object,
+        *,
+        chunks: list[object] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._body = body
+        self._chunks = chunks
+        self._error = error
+        self.iterated = False
+        self.yielded: list[int] = []
+
+    async def iter_chunked(self, chunk_size: int) -> AsyncIterator[object]:
+        self.iterated = True
+        if self._error is not None:
+            raise self._error
+        if self._chunks is not None:
+            for chunk in self._chunks:
+                self.yielded.append(
+                    len(chunk) if isinstance(chunk, (bytes, bytearray)) else 0
+                )
+                yield chunk
+            return
+        if isinstance(self._body, (bytes, bytearray)):
+            raw = bytes(self._body)
+            for index in range(0, len(raw), chunk_size):
+                chunk = raw[index : index + chunk_size]
+                self.yielded.append(len(chunk))
+                yield chunk
+            return
+        self.yielded.append(0)
+        yield self._body
 
 
 class FakeResponse:
@@ -110,13 +149,12 @@ class FakeResponse:
         content_length: object = None,
         read_error: Exception | None = None,
         enter_error: Exception | None = None,
+        chunks: list[object] | None = None,
     ) -> None:
         self.status = status
-        self._body = body
         self.content_length = content_length
-        self._read_error = read_error
         self._enter_error = enter_error
-        self.read_called = False
+        self.content = FakeContent(body, chunks=chunks, error=read_error)
 
     async def __aenter__(self) -> FakeResponse:
         if self._enter_error is not None:
@@ -125,12 +163,6 @@ class FakeResponse:
 
     async def __aexit__(self, *args: object) -> bool:
         return False
-
-    async def read(self) -> object:
-        self.read_called = True
-        if self._read_error is not None:
-            raise self._read_error
-        return self._body
 
 
 class FakeSession:
@@ -158,51 +190,52 @@ def _metadata_response(payload: object) -> FakeResponse:
     return FakeResponse(body=json.dumps(payload).encode("utf-8"))
 
 
-def _valid_responses() -> tuple[dict[str, object], dict[str, bytes]]:
-    raw = _valid_raw()
+def _valid_responses() -> tuple[dict[str, object], bytes]:
+    package = _package_bytes()
     responses: dict[str, object] = {
         API_URL: _metadata_response(
-            _release_payload(
-                manifest_size=len(raw["manifest"]),
-                package_size=len(raw["package"]),
-            )
+            _release_payload(package_size=len(package))
         ),
-        MANIFEST_URL: FakeResponse(body=raw["manifest"]),
-        PACKAGE_URL: FakeResponse(body=raw["package"]),
+        PACKAGE_URL: FakeResponse(
+            body=package,
+            content_length=len(package),
+        ),
     }
-    return responses, raw
+    return responses, package
 
 
-def test_fetch_latest_downloads_and_verifies_release() -> None:
-    """The client fetches metadata, manifest and package in order."""
-    responses, raw = _valid_responses()
+def test_fetch_latest_downloads_single_zip_and_verifies_release() -> None:
+    """The client fetches metadata and exactly one ZIP package."""
+    responses, package = _valid_responses()
     session = FakeSession(responses)
     client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
 
     release = asyncio.run(client.async_fetch_latest())
 
     assert release.version == VERSION
-    assert release.notes == "Improves ezAIoT device support."
+    assert release.manifest.released_at == RELEASED_AT
+    assert release.notes == BODY
+    assert release.manifest.files[0].name == QUIRK_NAME
+    assert release.manifest.files[0].size == len(QUIRK_CONTENT)
+    assert release.manifest.files[0].sha256 == (
+        hashlib.sha256(QUIRK_CONTENT).hexdigest()
+    )
+    assert release.manifest.supported_devices[0].manufacturer == "Rti-Tek"
+    assert release.manifest.supported_devices[0].model == "STHZB"
     assert release.package.version == VERSION
     assert release.package.files == {QUIRK_NAME: QUIRK_CONTENT.decode("utf-8")}
-    assert [call[0] for call in session.calls] == [
-        API_URL,
-        MANIFEST_URL,
-        PACKAGE_URL,
-    ]
+    assert RELEASE_CATALOG_NAME not in release.package.files
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]
     assert session.calls[0][1] == {"Accept": "application/vnd.github+json"}
     assert session.calls[1][1] == {"Accept": "application/octet-stream"}
-    assert session.calls[2][1] == {"Accept": "application/octet-stream"}
     assert all(call[2].total == 30 for call in session.calls)
+    assert len(package) > 0
 
 
-def test_fetch_latest_tolerates_unrelated_assets() -> None:
-    """Additional release assets are ignored when names do not match."""
-    responses, raw = _valid_responses()
-    payload = _release_payload(
-        manifest_size=len(raw["manifest"]),
-        package_size=len(raw["package"]),
-    )
+def test_fetch_latest_ignores_unrelated_assets_and_old_manifest() -> None:
+    """Unrelated assets, including the old manifest name, are ignored."""
+    responses, package = _valid_responses()
+    payload = _release_payload(package_size=len(package))
     payload["assets"].extend(
         [
             {
@@ -215,6 +248,11 @@ def test_fetch_latest_tolerates_unrelated_assets() -> None:
                 "size": 10,
                 "browser_download_url": "https://example.invalid/old",
             },
+            {
+                "name": OLD_MANIFEST_NAME,
+                "size": 0,
+                "browser_download_url": "https://example.invalid/manifest",
+            },
         ]
     )
     responses[API_URL] = _metadata_response(payload)
@@ -224,7 +262,30 @@ def test_fetch_latest_tolerates_unrelated_assets() -> None:
     release = asyncio.run(client.async_fetch_latest())
 
     assert release.version == VERSION
-    assert len(session.calls) == 3
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]
+
+
+@pytest.mark.parametrize(
+    "canonical_repository",
+    ("Quannan2019/zigbee-quircks", "quannan2019/Zigbee-Quircks"),
+)
+def test_owner_and_repository_case_are_ignored_in_download_url(
+    canonical_repository: str,
+) -> None:
+    """GitHub's canonical owner/repo case is accepted in asset URLs."""
+    responses, package = _valid_responses()
+    canonical_url = PACKAGE_URL.replace(REPOSITORY, canonical_repository)
+    payload = _release_payload(package_size=len(package))
+    payload["assets"][0]["browser_download_url"] = canonical_url
+    responses[API_URL] = _metadata_response(payload)
+    responses[canonical_url] = responses.pop(PACKAGE_URL)
+    session = FakeSession(responses)
+    client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
+
+    release = asyncio.run(client.async_fetch_latest())
+
+    assert release.version == VERSION
+    assert [call[0] for call in session.calls] == [API_URL, canonical_url]
 
 
 @pytest.mark.parametrize(
@@ -253,7 +314,12 @@ def test_repository_validation_rejects_unsafe_values(repository: object) -> None
 
 @pytest.mark.parametrize(
     "repository",
-    ("Rti-Tek/ezaiot-quirks", "a.b_c-d/e.f_g-h", "owner/" + "a" * 100),
+    (
+        "quannan2019/zigbee-quircks",
+        "Rti-Tek/ezaiot-quirks",
+        "a.b_c-d/e.f_g-h",
+        "owner/" + "a" * 100,
+    ),
 )
 def test_repository_validation_accepts_github_names(repository: str) -> None:
     """Syntactically valid GitHub repository names are preserved."""
@@ -273,7 +339,7 @@ def test_api_status_errors(status: int, code: str) -> None:
     with pytest.raises(QuirkReleaseError, match=code):
         asyncio.run(client.async_fetch_latest())
 
-    assert response.read_called is False
+    assert response.content.iterated is False
     assert len(session.calls) == 1
 
 
@@ -310,7 +376,7 @@ def test_api_response_size_limit(response: FakeResponse) -> None:
         asyncio.run(client.async_fetch_latest())
 
 
-def test_api_response_size_limit_from_content_length_skips_read() -> None:
+def test_api_response_size_limit_from_content_length_skips_stream() -> None:
     """A declared oversized length stops the request before reading."""
     response = FakeResponse(
         body=b"small",
@@ -322,7 +388,44 @@ def test_api_response_size_limit_from_content_length_skips_read() -> None:
     with pytest.raises(QuirkReleaseError, match="release_response_too_large"):
         asyncio.run(client.async_fetch_latest())
 
-    assert response.read_called is False
+    assert response.content.iterated is False
+
+
+def test_metadata_stream_without_content_length_stops_at_limit() -> None:
+    """An oversized stream without Content-Length stops at the limit."""
+    response = FakeResponse(
+        content_length=None,
+        chunks=[b"x" * 100_000] * 4,
+    )
+    session = FakeSession({API_URL: response})
+    client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
+
+    with pytest.raises(QuirkReleaseError, match="release_response_too_large"):
+        asyncio.run(client.async_fetch_latest())
+
+    assert response.content.iterated is True
+    assert len(response.content.yielded) == 3
+    assert len(response.content.yielded) < 4
+
+
+def test_package_stream_without_content_length_stops_at_expected_size() -> None:
+    """A package stream stops when it exceeds the declared asset size."""
+    responses, _package = _valid_responses()
+    responses[API_URL] = _metadata_response(_release_payload(package_size=25))
+    response = FakeResponse(
+        content_length=None,
+        chunks=[b"x" * 10] * 4,
+    )
+    responses[PACKAGE_URL] = response
+    session = FakeSession(responses)
+    client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
+
+    with pytest.raises(QuirkReleaseError, match="release_download_size_mismatch"):
+        asyncio.run(client.async_fetch_latest())
+
+    assert len(response.content.yielded) == 3
+    assert len(response.content.yielded) < 4
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]
 
 
 @pytest.mark.parametrize(
@@ -332,6 +435,8 @@ def test_api_response_size_limit_from_content_length_skips_read() -> None:
         (b"{not json", "release_invalid_metadata"),
         (b"[]", "release_invalid_metadata"),
         (b'"text"', "release_invalid_metadata"),
+        (b'{"a":1,"a":2}', "release_invalid_metadata"),
+        (b'{"a":NaN}', "release_invalid_metadata"),
         ("text", "release_invalid_response"),
         (None, "release_invalid_response"),
     ),
@@ -348,11 +453,8 @@ def test_api_invalid_responses(body: object, code: str) -> None:
 
 
 def _mutate_metadata(mutator: Any) -> dict[str, object]:
-    raw = _valid_raw()
-    payload = _release_payload(
-        manifest_size=len(raw["manifest"]),
-        package_size=len(raw["package"]),
-    )
+    package = _package_bytes()
+    payload = _release_payload(package_size=len(package))
     mutator(payload)
     return {API_URL: _metadata_response(payload)}
 
@@ -371,6 +473,28 @@ def _mutate_metadata(mutator: Any) -> dict[str, object]:
             "release_invalid_version",
         ),
         (lambda p: p.update(tag_name=123), "release_invalid_version"),
+        (
+            lambda p: p.pop("published_at"),
+            "release_invalid_published_at",
+        ),
+        (
+            lambda p: p.update(published_at="not-a-date"),
+            "release_invalid_published_at",
+        ),
+        (
+            lambda p: p.update(published_at="2026-12-28T12:34:56"),
+            "release_invalid_published_at",
+        ),
+        (
+            lambda p: p.update(published_at=123),
+            "release_invalid_published_at",
+        ),
+        (
+            lambda p: p.update(published_at="x" * 65),
+            "release_invalid_published_at",
+        ),
+        (lambda p: p.update(body=123), "release_invalid_notes"),
+        (lambda p: p.update(body=[]), "release_invalid_notes"),
         (lambda p: p.pop("assets"), "release_invalid_assets"),
         (lambda p: p.update(assets="none"), "release_invalid_assets"),
         (lambda p: p.update(assets=[None]), "release_invalid_assets"),
@@ -380,7 +504,7 @@ def _mutate_metadata(mutator: Any) -> dict[str, object]:
                     *p["assets"],
                     *[
                         {"name": f"extra_{i}.txt", "size": 1}
-                        for i in range(RELEASE_MAX_ASSETS - 1)
+                        for i in range(RELEASE_MAX_ASSETS)
                     ],
                 ]
             ),
@@ -408,26 +532,20 @@ def _mutate_metadata(mutator: Any) -> dict[str, object]:
         ),
         (
             lambda p: p["assets"][0].update(
-                size=RELEASE_MAX_MANIFEST_BYTES + 1
-            ),
-            "release_invalid_asset",
-        ),
-        (
-            lambda p: p["assets"][1].update(
                 size=RELEASE_MAX_PACKAGE_BYTES + 1
             ),
             "release_invalid_asset",
         ),
         (
             lambda p: p["assets"][0].update(
-                browser_download_url=MANIFEST_URL.replace(
+                browser_download_url=PACKAGE_URL.replace(
                     "https://", "http://"
                 )
             ),
             "release_invalid_asset",
         ),
         (
-            lambda p: p["assets"][1].update(
+            lambda p: p["assets"][0].update(
                 browser_download_url=PACKAGE_URL.replace(
                     REPOSITORY, "other/repo"
                 )
@@ -435,9 +553,10 @@ def _mutate_metadata(mutator: Any) -> dict[str, object]:
             "release_invalid_asset",
         ),
         (
-            lambda p: p["assets"][1].update(
+            lambda p: p["assets"][0].update(
                 browser_download_url=PACKAGE_URL.replace(
-                    "/releases/download/v1.2.0/", "/releases/download/v1.1.0/"
+                    "/releases/download/v1.2.0/",
+                    "/releases/download/v1.1.0/",
                 )
             ),
             "release_invalid_asset",
@@ -447,11 +566,78 @@ def _mutate_metadata(mutator: Any) -> dict[str, object]:
             "release_invalid_asset",
         ),
         (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL + "?download=1"
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL + "#fragment"
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL + "\n"
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL.replace(
+                    "/releases/download/", "/releases/download/extra/"
+                )
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL.replace(
+                    "/releases/download/", "/releases/Download/"
+                )
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL.replace(
+                    "/v1.2.0/", "/V1.2.0/"
+                )
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL.replace(
+                    PACKAGE_NAME,
+                    "Ezaiot-zha-managed-quirks-v1.2.0.zip",
+                )
+            ),
+            "release_invalid_asset",
+        ),
+        (
+            lambda p: p["assets"][0].update(
+                browser_download_url=PACKAGE_URL.replace(
+                    "https://github.com/", "https://github.com.evil/"
+                )
+            ),
+            "release_invalid_asset",
+        ),
+        (
             lambda p: p["assets"].pop(0),
             "release_missing_asset",
         ),
         (
-            lambda p: p["assets"].pop(1),
+            lambda p: p.update(
+                assets=[
+                    {
+                        "name": OLD_MANIFEST_NAME,
+                        "size": 10,
+                        "browser_download_url": "https://example.invalid",
+                    }
+                ]
+            ),
             "release_missing_asset",
         ),
     ),
@@ -469,16 +655,46 @@ def test_release_metadata_is_strictly_validated(
     assert [call[0] for call in session.calls] == [API_URL]
 
 
+def test_empty_and_long_release_body_are_handled() -> None:
+    """Null/empty bodies normalize; overlong bodies truncate to the limit."""
+    responses, package = _valid_responses()
+    for body, expected in (
+        (None, ""),
+        ("", ""),
+        ("x" * (RELEASE_MAX_NOTES_LENGTH + 20), "x" * RELEASE_MAX_NOTES_LENGTH),
+    ):
+        responses[API_URL] = _metadata_response(
+            _release_payload(package_size=len(package), body=body)
+        )
+        session = FakeSession(responses)
+        client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
+
+        release = asyncio.run(client.async_fetch_latest())
+
+        assert release.notes == expected
+
+
+def test_missing_release_body_normalizes_to_empty() -> None:
+    """A Release payload without a body field normalizes to empty notes."""
+    responses, package = _valid_responses()
+    payload = _release_payload(package_size=len(package))
+    payload.pop("body")
+    responses[API_URL] = _metadata_response(payload)
+    session = FakeSession(responses)
+    client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
+
+    release = asyncio.run(client.async_fetch_latest())
+
+    assert release.notes == ""
+
+
 def test_assets_list_at_limit_is_accepted() -> None:
     """The configured asset count is inclusive and unrelated items count."""
-    responses, raw = _valid_responses()
-    payload = _release_payload(
-        manifest_size=len(raw["manifest"]),
-        package_size=len(raw["package"]),
-    )
+    responses, package = _valid_responses()
+    payload = _release_payload(package_size=len(package))
     payload["assets"].extend(
         {"name": f"extra_{i}.txt", "size": 1}
-        for i in range(RELEASE_MAX_ASSETS - 2)
+        for i in range(RELEASE_MAX_ASSETS - 1)
     )
     responses[API_URL] = _metadata_response(payload)
     session = FakeSession(responses)
@@ -490,109 +706,96 @@ def test_assets_list_at_limit_is_accepted() -> None:
 
 
 @pytest.mark.parametrize(
-    ("target", "response", "code"),
+    ("response", "code"),
     (
-        ("manifest", FakeResponse(status=404), "release_download_failed"),
-        ("manifest", FakeResponse(status=500), "release_download_failed"),
-        ("manifest", aiohttp.ClientError("offline"), "release_download_failed"),
+        (FakeResponse(status=404), "release_download_failed"),
+        (FakeResponse(status=500), "release_download_failed"),
+        (aiohttp.ClientError("offline"), "release_download_failed"),
         (
-            "manifest",
-            FakeResponse(body=b"x", content_length=RELEASE_MAX_MANIFEST_BYTES + 1),
-            "release_response_too_large",
-        ),
-        (
-            "manifest",
-            FakeResponse(body=b"x" * (RELEASE_MAX_MANIFEST_BYTES + 1)),
-            "release_response_too_large",
-        ),
-        (
-            "package",
-            FakeResponse(status=404),
+            FakeResponse(enter_error=aiohttp.ClientError("timeout")),
             "release_download_failed",
         ),
         (
-            "package",
-            FakeResponse(body=b"x", content_length=RELEASE_MAX_PACKAGE_BYTES + 1),
+            FakeResponse(read_error=aiohttp.ClientError("reset")),
+            "release_download_failed",
+        ),
+        (
+            FakeResponse(
+                body=b"x",
+                content_length=RELEASE_MAX_PACKAGE_BYTES + 1,
+            ),
             "release_response_too_large",
+        ),
+        (
+            FakeResponse(body=b"x" * (RELEASE_MAX_PACKAGE_BYTES + 1)),
+            "release_download_size_mismatch",
         ),
     ),
 )
 def test_download_failures_are_reported_safely(
-    target: str, response: object, code: str
+    response: object, code: str
 ) -> None:
-    """Manifest and package download failures keep actionable codes."""
-    responses, _raw = _valid_responses()
-    url = MANIFEST_URL if target == "manifest" else PACKAGE_URL
-    responses[url] = response
+    """Package download failures keep actionable codes and one attempt."""
+    responses, _package = _valid_responses()
+    responses[PACKAGE_URL] = response
     session = FakeSession(responses)
     client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
 
     with pytest.raises(QuirkReleaseError, match=code):
         asyncio.run(client.async_fetch_latest())
 
-    expected_calls = [API_URL, MANIFEST_URL]
-    if target == "package":
-        expected_calls.append(PACKAGE_URL)
-    assert [call[0] for call in session.calls] == expected_calls
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]
 
 
-def test_download_size_must_match_declared_asset_size() -> None:
-    """Downloaded bytes must match the GitHub asset size exactly."""
-    responses, raw = _valid_responses()
-    payload = _release_payload(
-        manifest_size=len(raw["manifest"]),
-        package_size=len(raw["package"]) + 1,
+def test_content_length_mismatch_stops_before_stream() -> None:
+    """A Content-Length differing from the asset size is rejected early."""
+    responses, package = _valid_responses()
+    response = FakeResponse(
+        body=package,
+        content_length=len(package) + 1,
     )
-    responses[API_URL] = _metadata_response(payload)
+    responses[PACKAGE_URL] = response
     session = FakeSession(responses)
     client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
 
     with pytest.raises(QuirkReleaseError, match="release_download_size_mismatch"):
         asyncio.run(client.async_fetch_latest())
 
-    assert [call[0] for call in session.calls] == [
-        API_URL,
-        MANIFEST_URL,
-        PACKAGE_URL,
-    ]
+    assert response.content.iterated is False
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]
 
 
-def test_downloaded_manifest_version_must_match_tag() -> None:
-    """A manifest declaring another version is rejected after download."""
-    responses, _raw = _valid_responses()
-    wrong = json.dumps(_manifest_payload(version="1.3.0")).encode("utf-8")
-    responses[MANIFEST_URL] = FakeResponse(body=wrong)
-    payload = _release_payload(
-        manifest_size=len(wrong),
-        package_size=len(_valid_raw()["package"]),
-    )
-    responses[API_URL] = _metadata_response(payload)
+def test_download_size_must_match_declared_asset_size() -> None:
+    """Actual downloaded bytes must match the GitHub asset size exactly."""
+    responses, package = _valid_responses()
+    responses[PACKAGE_URL] = FakeResponse(body=package + b"x")
     session = FakeSession(responses)
     client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
 
-    with pytest.raises(QuirkReleaseError, match="manifest_version_mismatch"):
+    with pytest.raises(QuirkReleaseError, match="release_download_size_mismatch"):
         asyncio.run(client.async_fetch_latest())
 
-    assert [call[0] for call in session.calls] == [API_URL, MANIFEST_URL]
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]
 
 
-def test_downloaded_package_content_must_match_manifest() -> None:
-    """A tampered package with the declared size still fails verification."""
-    responses, raw = _valid_responses()
-    tampered = _zip_bytes({QUIRK_NAME: b"QUIRK = 9\n"})
-    responses[PACKAGE_URL] = FakeResponse(body=tampered)
-    payload = _release_payload(
-        manifest_size=len(raw["manifest"]),
-        package_size=len(tampered),
+def test_invalid_package_content_is_rejected_without_retry() -> None:
+    """A parsed package failure happens once and never re-downloads."""
+    responses, package = _valid_responses()
+    bad_package = _package_bytes(
+        catalog_payload=_catalog_payload(schema_version=2)
     )
-    responses[API_URL] = _metadata_response(payload)
+    responses[API_URL] = _metadata_response(
+        _release_payload(package_size=len(bad_package))
+    )
+    responses[PACKAGE_URL] = FakeResponse(
+        body=bad_package,
+        content_length=len(bad_package),
+    )
     session = FakeSession(responses)
     client = client_module.GitHubQuirkReleaseClient(session, REPOSITORY)
 
-    with pytest.raises(QuirkReleaseError) as exc_info:
+    with pytest.raises(QuirkReleaseError, match="catalog_unsupported_version"):
         asyncio.run(client.async_fetch_latest())
 
-    assert exc_info.value.code in {
-        "package_checksum_mismatch",
-        "package_invalid_size",
-    }
+    assert len(package) > 0
+    assert [call[0] for call in session.calls] == [API_URL, PACKAGE_URL]

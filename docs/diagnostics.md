@@ -89,7 +89,7 @@
 | `yaml_missing` / `yaml_mismatch` / `yaml_unreadable` | 生效 YAML 的 `yaml_status` 不是 `configured` |
 | `managed_directory_missing` / `managed_directory_invalid` / `managed_directory_unavailable` | 托管目录不是 `ready` |
 | `quirk_source_error` | Quirk 来源解析失败 |
-| `quirk_source_not_configured` | Quirk 来源尚未配置（M4a 仓库占位为空的正常状态） |
+| `quirk_source_not_configured` | Quirk 来源被显式置空（`QUIRK_RELEASE_REPOSITORY` 为空或纯空白）时返回 |
 | `quirk_not_installed` | 没有通过校验的已安装 Quirk 包 |
 | `restart_required` | Update 服务报告需要重启 Home Assistant |
 | `zha_endpoints_unavailable` | 至少一台设备的 ZHA 端点摘要读取失败，已降级为空数组 |

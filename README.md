@@ -9,7 +9,8 @@ is English-only in this release.
 > **Release candidate (0.1.0).** The implementation, automated tests and
 > local packaging rehearsal are in place, but this release has not yet been
 > validated on a real Home Assistant instance, a physical device, a real
-> browser or real GitHub Releases. The placeholders listed in the
+> browser or through a full live GitHub Release installation. The
+> placeholders listed in the
 > [release checklist](docs/release-checklist.md) must be replaced before a
 > public release.
 
@@ -109,19 +110,43 @@ integration, restart Home Assistant, then manually delete
 
 The Quirk release source is the configurable constant
 `QUIRK_RELEASE_REPOSITORY` in `const.py`, using GitHub's
-`owner/repository` form. It is intentionally empty in this release
-candidate. While empty, the panel reports the source as not configured and
-online Quirk downloads cannot succeed. Test fixtures cover the release
-contract offline; real GitHub Releases have not been verified.
+`owner/repository` form. The default is `quannan2019/zigbee-quircks`
+(`https://github.com/quannan2019/zigbee-quircks`). Setting the constant to
+an empty value explicitly disables the source and reports
+`not_configured`.
 
-When configured, the native **ezAIoT Quirks** Update entity supports
+The client reads the latest GitHub Release and downloads exactly one asset,
+`ezaiot-zha-managed-quirks-v{version}.zip`. Release `tag_name`,
+`published_at` and `body` provide the version, release time and notes (`body`
+may be a string, `null` or omitted; `null`/omitted becomes an empty string,
+and longer bodies are truncated to 1024 characters). GitHub's canonical
+owner casing in the asset download URL is accepted; the tag and asset name
+remain case-sensitive and exact. There is no separate manifest asset:
+the ZIP contains a root-level `ezaiot-managed-quirks.json` catalog with
+`schema_version` 1 and `quirks` entries (`file`, `manufacturer`, `model`),
+plus 1 to 32 root-level `.py` files. One `.py` file may back multiple device
+signatures, with up to 256 distinct `(manufacturer, model)` entries. Only
+stored and deflated ZIP members are accepted. Validation enforces strict
+UTF-8 and JSON, exact catalog keys, matching catalog and ZIP file sets, safe
+and case-insensitively unique filenames, per-file and total uncompressed size
+limits, bounded streaming decompression with declared-size and CRC checks,
+and rejection of directories, symlinks, encrypted or duplicate entries, path
+traversal and unexpected files. SHA-256 hashes and raw `.py` byte sizes are
+computed from the downloaded ZIP and written to the local deployment
+manifest `.ezaiot-manifest.json`; the catalog JSON is never deployed. The
+v0.1.0 GitHub Release metadata, single-ZIP download and ZIP/catalog parsing
+have been verified online; installing it through Home Assistant, restart
+handling and real ZHA loading remain unverified.
+
+The native **ezAIoT Quirks** Update entity supports
 installing a validated release with progress, shows installed/latest
 versions and release summary, and reports `restart_required`. It does not
 auto-update. A background check runs every six hours. Installation validates
-the manifest and package strictly, replaces files atomically, keeps one
+the package strictly, replaces files atomically, keeps one
 backup, and restores the previous files on failure. There is no user-facing
-rollback button. Signature verification (UP-07) is not implemented, and the
-signing policy is still pending.
+rollback button. No package signature is present or verified: signature
+verification (UP-07) is not implemented, and the signing policy is still
+pending.
 
 The Update entity exposes `restart_required`; the sidebar panel does not yet
 show Update status or a restart-required prompt.
@@ -153,12 +178,13 @@ unverified browser checks are recorded in
 
 ## Current limitations and placeholders
 
-- Real Home Assistant, Raspberry Pi, physical device, browser and GitHub
-  validation remain pending.
+- Real Home Assistant installation and restart, Raspberry Pi, physical device
+  and browser validation remain pending (v0.1.0 GitHub metadata, asset
+  download and ZIP/catalog parsing have been verified online).
 - Brand PNGs and `assets/icon.svg` are provisional.
-- `QUIRK_RELEASE_REPOSITORY` is empty; device identification currently uses
-  the temporary manufacturer rule `Rti-Tek`; the Amazon link uses a
-  placeholder URL; support response time contains `(placeholder)`.
+- Device identification currently uses the temporary manufacturer rule
+  `Rti-Tek`; the Amazon link uses a placeholder URL; support response time
+  contains `(placeholder)`.
 - Signature verification (UP-07), success page 08, review prompts, persistent
   notifications, panel-side Update status hints, a LICENSE file, and
   screenshots/preview assets are not yet present.

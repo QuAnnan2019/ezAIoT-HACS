@@ -195,6 +195,10 @@ def test_unmanaged_file_conflict_refuses_deployment(tmp_path: Path) -> None:
         (_package(files={"evil.txt": "x"}), "invalid_quirk_filename"),
         (_package(files={".hidden.py": "x"}), "invalid_quirk_filename"),
         (
+            _package(files={"Foo.py": "x", "foo.py": "y"}),
+            "duplicate_quirk_filename",
+        ),
+        (
             _package(files={"rti_tek.py": b"bytes"}),  # type: ignore[dict-item]
             "invalid_quirk_content",
         ),
@@ -228,6 +232,36 @@ def test_invalid_packages_are_rejected_without_writes(
     if managed.exists():
         assert list(managed.glob("*.py")) == []
         assert not (managed / MANIFEST_FILENAME).exists()
+
+
+def test_manifest_parser_rejects_casefold_duplicate_filenames() -> None:
+    """Case-insensitive filename collisions are refused by manifest parsing."""
+    payload = {
+        "manifest_version": mq.MANIFEST_VERSION,
+        "version": VERSION,
+        "files": [
+            {"name": "Foo.py", "sha256": "0" * 64, "size": 0},
+            {"name": "foo.py", "sha256": "0" * 64, "size": 0},
+        ],
+    }
+    with pytest.raises(
+        mq.QuirkDeploymentError, match="manifest_duplicate_file"
+    ):
+        mq._parse_manifest_payload(payload)
+
+
+def test_manifest_parser_keeps_distinct_case_filenames() -> None:
+    """Non-colliding filenames with different casing remain deployable."""
+    payload = {
+        "manifest_version": mq.MANIFEST_VERSION,
+        "version": VERSION,
+        "files": [
+            {"name": "Alpha.py", "sha256": "0" * 64, "size": 0},
+            {"name": "beta.py", "sha256": "0" * 64, "size": 0},
+        ],
+    }
+    manifest = mq._parse_manifest_payload(payload)
+    assert [item.name for item in manifest.files] == ["Alpha.py", "beta.py"]
 
 
 def test_corrupt_manifest_refuses_deployment(tmp_path: Path) -> None:

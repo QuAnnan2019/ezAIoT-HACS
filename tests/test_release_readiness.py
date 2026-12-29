@@ -73,14 +73,6 @@ def _clear_other_placeholders(repo: Path) -> None:
     }.items():
         _write_png(brand / name, size)
 
-    const_path = repo / "custom_components" / "ezaiot" / "const.py"
-    const_text = const_path.read_text(encoding="utf-8")
-    const_text = const_text.replace(
-        'QUIRK_RELEASE_REPOSITORY: Final = ""',
-        'QUIRK_RELEASE_REPOSITORY: Final = "Rti-Tek/ezaiot-quirks"',
-    )
-    const_path.write_text(const_text, encoding="utf-8")
-
     model_path = (
         repo
         / "custom_components"
@@ -225,6 +217,24 @@ def test_release_validator_warns_for_demo_icon_and_temporary_device_rule(
         "WARN: device_status.py still uses the provisional Rti-Tek "
         "manufacturer rule"
     ) in result.stdout
+    assert "QUIRK_RELEASE_REPOSITORY" not in result.stdout
+
+
+def test_quirk_release_repository_is_configured(tmp_path: Path) -> None:
+    """The real Quirk repository is configured and no longer a placeholder."""
+    const_text = (
+        ROOT / "custom_components" / "ezaiot" / "const.py"
+    ).read_text(encoding="utf-8")
+    assert (
+        'QUIRK_RELEASE_REPOSITORY: Final = "quannan2019/zigbee-quircks"'
+        in const_text
+    )
+
+    repo = _copy_repo(tmp_path)
+    result = _run_check_only(repo, strict=False)
+
+    assert result.returncode == 0, result.stderr
+    assert "QUIRK_RELEASE_REPOSITORY" not in result.stdout
 
 
 def test_strict_keeps_demo_icon_and_temporary_device_rule_blocked(
@@ -382,6 +392,9 @@ def test_release_checklist_documents_placeholders_and_steps() -> None:
         "https://github.com/QuAnnan2019/ezAIoT-HACS",
         "@QuAnnan2019",
         "QUIRK_RELEASE_REPOSITORY",
+        "quannan2019/zigbee-quircks",
+        "ezaiot-managed-quirks.json",
+        "UP-07",
         "(placeholder)",
         "Rti-Tek",
         "Amazon",
@@ -407,6 +420,9 @@ def test_readme_describes_release_candidate_install_and_limitations() -> None:
         "custom repository",
         "2026.11",
         "Update entity",
+        "quannan2019/zigbee-quircks",
+        "ezaiot-managed-quirks.json",
+        "UP-07",
         "configuration.yaml",
         "/config/zha_quirks/ezaiot/",
         "not implemented yet",

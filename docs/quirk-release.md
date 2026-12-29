@@ -1,64 +1,70 @@
 # Quirk 独立 Release 与 Update 实体契约（M3）
 
 本文档记录 M3 实现的 Quirk 独立发版通道：来源解析、GitHub Release
-元数据、清单与 ZIP 包校验、托管目录备份与内部回滚、原生 Update 实体、
-周期检查及重启状态。实现以 `docs/PRD.md`（v1.1）的 UP-01 至 UP-06
-为依据；UP-07 签名机制留待后续。
+元数据、单 ZIP 与包内 catalog 校验、托管目录备份与内部回滚、原生 Update
+实体、周期检查及重启状态。实现以 `docs/PRD.md`（v1.1）的 UP-01 至
+UP-06 为依据；UP-07 签名机制留待后续。
 
 ## 来源配置与拉取流程
 
 来源仓库配置位于 `custom_components/ezaiot/const.py` 的
-`QUIRK_RELEASE_REPOSITORY`，当前按 PRD 留空占位。取值为
+`QUIRK_RELEASE_REPOSITORY`，默认指向实际发布仓库
+`quannan2019/zigbee-quircks`
+（`https://github.com/quannan2019/zigbee-quircks`）。取值为
 `owner/repository`，两段各自只允许 `[A-Za-z0-9_.-]`、长度 1 至 100，
-且不能是 `.` 或 `..`。空字符串或纯空白被视为未配置：解析结果为
+且不能是 `.` 或 `..`。空字符串或纯空白被视为显式关闭来源：解析结果为
 `not_configured`，不发起网络请求。
 
-配置后，`GitHubQuirkReleaseClient` 依次请求：
+`GitHubQuirkReleaseClient` 只请求：
 
-1. `GET https://api.github.com/repos/{owner}/{repo}/releases/latest`，
+1. `GET https://api.github.com/repos/quannan2019/zigbee-quircks/releases/latest`，
    `Accept: application/vnd.github+json`，响应上限 256 KiB。
-2. 清单资产 `ezaiot-quirks-manifest-v1.json`，响应上限 64 KiB。
-3. 包资产 `ezaiot-zha-managed-quirks-v{version}.zip`，响应上限 2 MiB。
+2. 下载唯一的包资产 `ezaiot-zha-managed-quirks-v{version}.zip` 一次，
+   响应上限 2 MiB，`Accept: application/octet-stream`。
 
-每次请求超时 30 秒，下载请求使用 `Accept: application/octet-stream`。
+每次请求超时 30 秒。不存在独立的 `ezaiot-quirks-manifest-v1.json` 资产。
 GitHub Release 元数据必须满足：
 
 - `draft` 与 `prerelease` 不得为 `true`；
 - `tag_name` 必须匹配 `vMAJOR.MINOR.PATCH`（不带前导零，不允许预发布后缀）；
-- `assets` 必须是数组且不超过 64 项；无关资产允许存在并被忽略；
-- 两个目标资产各只能出现一次，`size` 必须为正整数且不超过对应响应上限；
-- 目标资产的 `browser_download_url` 必须精确等于
-  `https://github.com/{owner}/{repo}/releases/download/{tag}/{asset_name}`；
-- 下载到的字节数必须精确等于资产声明的 `size`，否则报
-  `release_download_size_mismatch`。
+- `published_at` 必须是非空、长度不超过 64 的 ISO 8601 时间且带时区；
+- `body` 可为字符串、`null` 或省略；`null`/省略归一化为空字符串 `""`，
+  非字符串且非 `null` 报 `release_invalid_notes`；超过 1024 个 Unicode
+  字符时截断为前 1024 个字符，作为 `ReleaseManifest.notes` 与 Update 实体
+  摘要来源（Update 实体还会 `strip()` 后截断到 255 个字符）；
+- `assets` 必须是数组且不超过 64 项；无关资产被忽略；
+- 包资产 `ezaiot-zha-managed-quirks-v{version}.zip` 必须恰好出现一次，
+  `size` 必须是正整数且满足 `0 < size <= 2 MiB`；
+- 包资产的 `browser_download_url` 必须使用固定 `https://github.com/` 前缀，
+  路径结构严格为 `/{owner}/{repository}/releases/download/{tag}/{name}`；
+  owner 与 repository 两段按 GitHub 规则大小写不敏感（接受 GitHub 返回的
+  规范大小写 `Quannan2019/zigbee-quircks`），`releases/download`、tag 与
+  资产名保持大小写严格匹配；拒绝 query、fragment、额外路径段及其他主机或
+  协议。
 
-资产响应同时检查声明的 `Content-Length` 与实际读取长度，超过上限报
-`release_response_too_large`。GitHub 的 302 跳转由 aiohttp 默认跟随。
+下载资产时，若 HTTP 响应带 `Content-Length`，它必须等于 GitHub 资产声明的
+`size` 且不超过 2 MiB；实际读取字节数必须同样精确等于资产 `size` 且不超过
+上限，否则分别报 `release_download_size_mismatch` 或
+`release_response_too_large`。响应体采用分块流式读取，不等待完整响应缓冲：
+累计字节超过资产声明的 `size` 时立即报 `release_download_size_mismatch`，
+超过响应上限时立即报 `release_response_too_large`，两者同时存在时按更小
+的边界优先触发。GitHub 的 302 跳转由 aiohttp 默认跟随；只下载该 ZIP 一次，
+不重试、不额外请求独立清单。
 
-## 清单格式
+## 包内 catalog 格式
 
-清单文件名固定为 `ezaiot-quirks-manifest-v1.json`，UTF-8 编码，严格
-JSON：拒绝重复键、`NaN`、`Infinity` 与非 UTF-8 字节；顶层必须是对象，
-且键集合必须与下方示例完全一致。
+ZIP 根目录必须包含唯一的 `ezaiot-managed-quirks.json`，UTF-8 编码，严格
+JSON：拒绝重复键、`NaN`、`Infinity`、BOM 与非 UTF-8 字节；顶层必须是
+对象，且键集合必须与下方示例完全一致。
 
 ```json
 {
-  "manifest_version": 1,
-  "version": "1.2.0",
-  "released_at": "2026-12-28T00:00:00Z",
-  "notes": "Improves ezAIoT device support.",
-  "files": [
+  "schema_version": 1,
+  "quirks": [
     {
-      "name": "rti_tek_sthzb.py",
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "size": 12
-    }
-  ],
-  "supported_devices": [
-    {
+      "file": "rti_tek_sthzb.py",
       "manufacturer": "Rti-Tek",
-      "model": "STHZB",
-      "file": "rti_tek_sthzb.py"
+      "model": "STHZB"
     }
   ]
 }
@@ -68,36 +74,53 @@ JSON：拒绝重复键、`NaN`、`Infinity` 与非 UTF-8 字节；顶层必须�
 
 | 字段 | 约束 |
 |---|---|
-| `manifest_version` | 整数 `1`；`true` 等布尔值不接受 |
-| `version` | 与 Release tag（去掉前缀 `v`）完全一致的 `x.y.z` |
-| `released_at` | 非空、长度不超过 64 的 ISO 8601 时间，必须带时区 |
-| `notes` | 字符串，长度不超过 1024；用于 Update 实体摘要时另外截断 |
-| `files` | 1 至 32 项；每项只能有 `name`、`sha256`、`size` |
-| `files[].name` | 单层安全文件名：`^[A-Za-z0-9][A-Za-z0-9_.-]{0,58}\.py$`，不得重复 |
-| `files[].sha256` | 64 位小写十六进制 SHA-256 |
-| `files[].size` | 非布尔整数，范围 0 至 524288（512 KiB） |
-| `supported_devices` | 1 至 256 项；每项只能有 `manufacturer`、`model`、`file` |
-| `supported_devices[].manufacturer` | 非空白字符串，长度不超过 64 |
-| `supported_devices[].model` | 非空白字符串，长度不超过 128 |
-| `supported_devices[].file` | 必须引用 `files` 中声明的文件名；`(manufacturer, model)` 不得重复 |
+| `schema_version` | 整数 `1`；`true` 等布尔值不接受 |
+| `quirks` | 非空数组，最多 256 项设备签名（`RELEASE_MAX_DEVICE_SIGNATURES`）；每项只能有 `file`、`manufacturer`、`model` |
+| `quirks[].file` | 单层安全 `.py` 文件名：`^[A-Za-z0-9][A-Za-z0-9_.-]{0,58}\.py$`；同一文件可为多个设备签名重复出现，但大小写折叠后同名的不同拼写（如 `Foo.py` 与 `foo.py`）会报 `catalog_duplicate_file` |
+| `quirks[].manufacturer` | 非空白字符串，长度不超过 64 |
+| `quirks[].model` | 非空白字符串，长度不超过 128 |
+| 设备签名 | `(manufacturer, model)` 不得重复 |
 
-解析成功后 `files` 按 `name` 排序，供后续确定性校验。清单解析与错误码
-实现位于 `custom_components/ezaiot/quirk_release.py`。
+单个 `.py` 可以对应多个不同的设备签名；每个 `.py` 至少要被一个 catalog
+条目引用，且 catalog 引用的文件集合必须与 ZIP 内的 `.py` 集合完全相等，
+孤立 `.py` 会被拒绝。catalog 只描述设备签名与文件映射，不包含版本、时间、
+说明、哈希或大小：
+这些字段由 GitHub Release 元数据和下载到的 ZIP 内容确定。解析成功后，
+`ReleaseManifest.version`、`released_at`、`notes` 来自 GitHub Release 的
+`tag_name`（去掉前缀 `v`）、`published_at` 与截断后的 `body`；
+`ReleaseManifest.files` 的 SHA-256 与原始字节大小从 ZIP 内每个 `.py` 的
+实际字节计算，按文件名排序；`supported_devices` 来自 catalog。catalog
+解析与错误码实现位于 `custom_components/ezaiot/quirk_release.py`。
 
 ## ZIP 包格式
 
-包文件必须是标准 ZIP（压缩后不超过 2 MiB），条目数为 1 至 32，且
-条目集合必须与清单 `files` 的文件名集合完全相等：
+包文件必须是标准 ZIP（压缩后不超过 2 MiB），最多 33 个条目，即最多 32
+个根目录 `.py` 文件加上 1 个根目录 catalog；至少包含 1 个 `.py` 文件和
+唯一的 `ezaiot-managed-quirks.json`：
 
-- 只允许根目录下的 `.py` 文件，文件名规则与清单一致；
-- 拒绝目录条目、符号链接、加密条目、重复条目、路径穿越名、额外文件
-  与缺失文件；
-- 每个条目声明的未压缩大小不得超过 512 KiB，且必须等于清单 `size`；
-- 解压后内容长度、SHA-256 必须与清单一致，内容必须是合法 UTF-8；
+- 只允许根目录下的 `.py` 文件与唯一的 `ezaiot-managed-quirks.json`；文件名
+  规则与 catalog 一致，并按 `casefold()` 做大小写不敏感判重（`Foo.py` 与
+  `foo.py` 冲突报 `package_duplicate_entry`）；
+- 仅允许 ZIP `STORED` 与 `DEFLATED` 压缩方式，拒绝 BZIP2、LZMA 等其他方式
+  （`package_unsupported_compression`）；
+- 拒绝目录条目、符号链接、加密条目、重复条目、路径穿越名、额外文件、
+  非根目录文件与缺失文件；
+- 单个 `.py` 文件未压缩大小不得超过 512 KiB，catalog 不得超过 64 KiB；
+- 所有条目解压后总大小（含 catalog）不得超过 8 MiB；
+- 不把 ZIP 中央目录的 `file_size` 当作解压上限：读取每个成员时复制
+  `ZipInfo` 并把探测大小提升为该成员允许上限 + 1，按流式分块解压，达到
+  上限 + 1 立即拒绝；读取完成后核对实际字节数严格等于原始中央目录声明的
+  `file_size`、未超单文件与总解压上限，并由 `zipfile` 校验 CRC；因此声明
+  小值或伪造 CRC 的中央目录不能隐藏更大的实际解压内容；
+- catalog 中声明的文件集合必须与 ZIP 内 `.py` 文件集合完全相等；
+- 每个 `.py` 与 catalog 必须是合法 UTF-8，catalog 必须是严格 JSON；
 - 解压或读取异常统一映射为 `package_read_error`。
 
-校验通过后返回 `QuirkPackage(version=清单版本, files={文件名: 文本})`，
-这是唯一允许进入部署阶段的包表示。任何清单或包错误都不会修改本地文件。
+校验通过后构造 `ReleaseManifest` 和
+`QuirkPackage(version=版本, files={文件名: 文本})`；`QuirkPackage` 只含
+`.py` 文件，不包含 catalog JSON。任何非法包都会映射为安全错误码，且不会
+修改本地文件。部署阶段把从 ZIP 计算出的 SHA-256 与大小写入本地
+`.ezaiot-manifest.json`，并保留既有原子替换、备份与回滚行为。
 
 ## 错误码
 
@@ -111,25 +134,25 @@ JSON：拒绝重复键、`NaN`、`Infinity` 与非 UTF-8 字节；顶层必须�
 | `release_download_failed` | 资产下载失败或返回非 200 |
 | `release_response_too_large` | 响应声明或实际大小超过上限 |
 | `release_invalid_response` | 响应体不是字节 |
-| `release_invalid_metadata` | Release 元数据不是 UTF-8 JSON 对象，或为草稿/预发布 |
+| `release_invalid_metadata` | Release 元数据不是严格 UTF-8 JSON 对象，或为草稿/预发布 |
 | `release_invalid_version` | tag 不符合 `vX.Y.Z` |
+| `release_invalid_published_at` | `published_at` 缺失、格式非法、无时区或超长 |
+| `release_invalid_notes` | `body` 既不是字符串也不是 `null` |
 | `release_invalid_assets` | 资产列表非法、项过多或目标资产重复 |
-| `release_invalid_asset` | 目标资产大小或下载地址非法 |
-| `release_missing_asset` | 缺少目标清单或包资产 |
-| `release_download_size_mismatch` | 下载长度与资产声明大小不一致 |
+| `release_invalid_asset` | 目标资产大小、下载地址或 URL 路径/大小写边界非法 |
+| `release_missing_asset` | 缺少目标包资产 |
+| `release_download_size_mismatch` | `Content-Length` 存在时与资产声明大小不一致，或下载实际长度与声明大小不一致 |
 | `invalid_release_version` | 版本字符串无法解析 |
-| `manifest_invalid_bytes` / `manifest_too_large` / `manifest_invalid_utf8` / `manifest_invalid_json` | 清单字节、大小、编码或 JSON 非法 |
-| `manifest_not_object` / `manifest_unexpected_keys` / `manifest_unsupported_version` | 顶层结构非法 |
-| `manifest_invalid_version` / `manifest_version_mismatch` | 清单版本非法或与 Release tag 不一致 |
-| `manifest_invalid_released_at` / `manifest_invalid_notes` | 发布时间或说明非法 |
-| `manifest_invalid_files` / `manifest_invalid_file_entry` / `manifest_unexpected_file_keys` / `manifest_duplicate_file` | 文件列表结构非法 |
-| `manifest_invalid_filename` / `manifest_invalid_sha256` / `manifest_invalid_size` | 文件项取值非法 |
-| `manifest_invalid_supported_devices` / `manifest_invalid_device_entry` / `manifest_unexpected_device_keys` | 设备列表非法 |
-| `manifest_invalid_manufacturer` / `manifest_invalid_model` / `manifest_unknown_device_file` / `manifest_duplicate_device` | 设备项取值非法 |
-| `package_invalid_zip` / `package_too_large` / `package_too_many_entries` | ZIP 本身非法或超限 |
-| `package_invalid_entry` / `package_encrypted_entry` / `package_duplicate_entry` | 条目类型、名称或重复性非法 |
-| `package_files_mismatch` | 包内条目集合与清单不一致 |
-| `package_invalid_size` / `package_checksum_mismatch` / `package_invalid_utf8` / `package_read_error` | 条目大小、哈希、编码或读取校验失败 |
+| `catalog_invalid_bytes` / `catalog_too_large` / `catalog_invalid_utf8` / `catalog_invalid_json` | catalog 字节类型、大小、编码或严格 JSON 非法 |
+| `catalog_not_object` / `catalog_unexpected_keys` / `catalog_unsupported_version` | catalog 顶层结构非法 |
+| `catalog_invalid_quirks` / `catalog_invalid_quirk_entry` / `catalog_unexpected_quirk_keys` | quirks 列表（超 256 个设备签名）或条目结构非法 |
+| `catalog_invalid_filename` / `catalog_invalid_manufacturer` / `catalog_invalid_model` | catalog 条目取值非法 |
+| `catalog_duplicate_file` / `catalog_duplicate_device` | catalog 文件名大小写折叠冲突或设备签名重复 |
+| `catalog_files_mismatch` | catalog 文件集合与 ZIP 内 `.py` 文件集合不一致 |
+| `package_invalid_zip` / `package_too_large` / `package_too_many_entries` / `package_missing_catalog` / `package_missing_files` | ZIP 本身、条目数或必需文件非法 |
+| `package_invalid_entry` / `package_encrypted_entry` / `package_duplicate_entry` | 条目类型、名称、加密或重复性非法 |
+| `package_unsupported_compression` | ZIP 条目使用 STORED/DEFLATED 以外的压缩方式 |
+| `package_invalid_size` / `package_uncompressed_too_large` / `package_invalid_utf8` / `package_read_error` | 单文件大小、总解压大小、`.py` 编码或读取校验失败 |
 
 Update 服务操作错误（`QuirkUpdateError.code`）：
 
@@ -164,7 +187,9 @@ Update 服务操作错误（`QuirkUpdateError.code`）：
 2. 升级前按旧清单核验所有旧受管文件；旧包损坏时以
    `previous_package_corrupt` 拒绝升级，不覆盖现场。
 3. 新文件名若与不受管的用户文件冲突，以 `unmanaged_file_conflict`
-   拒绝；用户文件与目录外文件始终不受影响。
+   拒绝；用户文件与目录外文件始终不受影响。部署包与本地 manifest 的文件名
+   同样按 `casefold()` 判重，冲突分别报 `duplicate_quirk_filename` 与
+   `manifest_duplicate_file`。
 4. 修改活跃文件前先持久化并原子发布撤销日志；随后通过临时文件与
    `os.replace` 替换受管文件、删除旧清单中不再存在的受管文件，并更新
    清单。清单与全部目标文件均通过校验后视为提交成功；未提交时重启后
@@ -279,21 +304,33 @@ HA 原生 Update 实体。
 
 ## 签名与安全边界
 
-UP-07 签名机制尚未实现。当前完整性依赖：仅通过 HTTPS 访问固定 GitHub
-仓库 API 与精确匹配的 Release 资产地址；清单严格 schema；ZIP 结构与文件名
-约束；文件大小、SHA-256 与 UTF-8 校验；只写入受管目录内清单声明的文件。
-未签名包是否可用于正式发布仍待产品确认；在签名落地前，本通道应按测试
-特性对待。
+UP-07 签名机制尚未实现；当前仓库的 Release ZIP 不包含签名文件，客户端
+也不验证签名。当前完整性依赖：仅通过 HTTPS 访问固定 GitHub 仓库
+`quannan2019/zigbee-quircks` 的 API 与固定 `https://github.com/` 下载地址及
+严格路径结构（owner/repository 大小写不敏感，tag 与资产名大小写严格）；
+GitHub 元数据与包内 catalog 严格 schema；ZIP 结构与文件名约束；仅允许
+STORED/DEFLATED 并通过有界流式探测读取成员、核对声明大小与 CRC；单文件与
+总解压大小限制；文件大小、SHA-256 与 UTF-8 校验；只写入受管目录内由
+已验证包生成的文件。SHA-256 是对下载内容计算后写入本地部署清单，用于
+后续本地完整性校验，不能证明发布者身份。未签名包是否可用于正式发布
+仍待产品确认；在签名落地前，本通道应按测试特性对待。
 
 ## 已覆盖测试与未验证项
 
 离线自动化测试覆盖：
 
-- `tests/test_quirk_release.py`：清单 schema 与严格 JSON、ZIP 条目类型/大小/
-  哈希/UTF-8/读取错误；
-- `tests/test_quirk_release_client.py`：仓库校验、GitHub 元数据与资产约束、
-  下载大小与状态码、超限、网络异常，全部使用假会话，不联网；
-- `tests/test_quirk_source.py`：未配置短路、配置解析、错误隔离与日志脱敏；
+- `tests/test_quirk_release.py`：真实 v0.1.0 两文件加 catalog 结构、单文件
+  多设备签名、catalog schema 与严格 JSON、ZIP 条目类型/数量/大小/总解压
+  上限/重复/大小写冲突/加密/符号链接/路径穿越/UTF-8/CRC/读取错误、
+  BZIP2/LZMA 拒绝、伪造小 `file_size` 与 CRC 攻击，以及从 ZIP 内容计算
+  SHA-256 和大小；
+- `tests/test_quirk_release_client.py`：仓库校验、GitHub 元数据（版本、
+  `published_at`、`body` 为 `null`/空值/缺失与截断）、单 ZIP 资产约束
+  （含 owner/repository 大小写不敏感与路径严格边界）、`Content-Length` 与
+  流式下载大小核对、中途超限停止、状态码、超限、网络异常，全部使用假
+  会话，不联网；
+- `tests/test_quirk_source.py`：默认仓库定位、未配置短路、配置解析、错误
+  隔离与日志脱敏；
 - `tests/test_quirk_backup.py`：首次部署、升级备份、仅保留上一版、回滚交换、
   部署/回滚中断后的事务恢复、备份旋转中断、损坏/缺失/冲突/写入失败与
   备份路径异常；
@@ -311,8 +348,10 @@ UP-07 签名机制尚未实现。当前完整性依赖：仅通过 HTTPS 访问�
 
 尚未验证：
 
-- 未访问真实 GitHub 仓库或 Release，未验证真实跳转、速率限制与 GitHub
-  返回字段的线上差异；`QUIRK_RELEASE_REPOSITORY` 当前为空。
+- 已在 GitHub 在线验证 v0.1.0 Release 元数据、单 ZIP 资产下载与 ZIP/catalog
+  解析（版本、发布时间、说明、两文件 SHA-256/大小与设备签名）；真实
+  Home Assistant 中的 Update 在线安装、重启与 ZHA 加载仍未验证，重复进行
+  GitHub API 在线访问仍可能受当前网络或速率限制影响。
 - 未在真实 Home Assistant 2026.11.2 实例中验证 Update 实体注册、前端
   Update 卡片显示、原生重启提示与 `restart_required` 属性合并。
 - 未在真实 Home Assistant 实例中执行进程重启与配置项重载；跨进程判定目前

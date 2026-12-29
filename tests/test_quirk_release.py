@@ -17,87 +17,166 @@ from custom_components.ezaiot import quirk_release as qr
 from custom_components.ezaiot.const import (
     MAX_QUIRK_FILE_BYTES,
     MAX_QUIRK_FILES,
-    RELEASE_MAX_MANIFEST_BYTES,
+    RELEASE_CATALOG_NAME,
+    RELEASE_MAX_CATALOG_BYTES,
+    RELEASE_MAX_DEVICE_SIGNATURES,
+    RELEASE_MAX_NOTES_LENGTH,
     RELEASE_MAX_PACKAGE_BYTES,
+    RELEASE_MAX_UNCOMPRESSED_BYTES,
 )
 
 VERSION = "1.2.0"
-DEFAULT_CONTENT = "QUIRK = 1\n"
+RELEASED_AT = "2026-12-28T12:34:56Z"
+NOTES = "Improves ezAIoT device support."
+QUIRK_NAME = "rti_tek_sthzb.py"
+QUIRK_CONTENT = b"QUIRK = 1\n"
+REAL_QUIRK_NAMES = ("rti_tek_etrv_zb01.py", "rti_tek_sthzb.py")
+REAL_CATALOG = {
+    "schema_version": 1,
+    "quirks": [
+        {
+            "file": "rti_tek_etrv_zb01.py",
+            "manufacturer": "Rti-Tek",
+            "model": "eTRV-ZB01",
+        },
+        {
+            "file": "rti_tek_sthzb.py",
+            "manufacturer": "Rti-Tek",
+            "model": "STHZB",
+        },
+    ],
+}
 
 
-def _file_entry(name: str, content: bytes) -> dict[str, object]:
-    return {
-        "name": name,
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "size": len(content),
-    }
-
-
-def _manifest_payload(
+def _catalog_payload(
     files: dict[str, bytes] | None = None,
     *,
-    version: str = VERSION,
+    quirks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    files = files or {"rti_tek_sthzb.py": DEFAULT_CONTENT.encode()}
-    first = sorted(files)[0]
-    return {
-        "manifest_version": 1,
-        "version": version,
-        "released_at": "2026-12-28T00:00:00Z",
-        "notes": "Improves ezAIoT device support.",
-        "files": [
-            _file_entry(name, content)
-            for name, content in sorted(files.items())
-        ],
-        "supported_devices": [
+    if quirks is not None:
+        return {"schema_version": 1, "quirks": quirks}
+    files = files if files is not None else {QUIRK_NAME: QUIRK_CONTENT}
+    entries = []
+    for index, name in enumerate(sorted(files)):
+        if name == "rti_tek_sthzb.py":
+            model = "STHZB"
+        elif name == "rti_tek_etrv_zb01.py":
+            model = "eTRV-ZB01"
+        else:
+            model = f"MODEL-{index}"
+        entries.append(
             {
+                "file": name,
                 "manufacturer": "Rti-Tek",
-                "model": "STHZB",
-                "file": first,
+                "model": model,
             }
-        ],
-    }
+        )
+    return {"schema_version": 1, "quirks": entries}
 
 
-def _manifest(files: dict[str, bytes] | None = None, version: str = VERSION):
-    return qr.parse_release_manifest_payload(
-        _manifest_payload(files, version=version),
-        expected_version=version,
-    )
+def _catalog_bytes(payload: object | None = None) -> bytes:
+    if payload is None:
+        payload = _catalog_payload()
+    return json.dumps(payload).encode("utf-8")
 
 
-def _zip_bytes(files: dict[str, bytes]) -> bytes:
+def _zip_bytes(
+    files: dict[str, bytes] | None = None,
+    *,
+    catalog: bytes | None = None,
+    catalog_payload: object | None = None,
+) -> bytes:
+    files = files if files is not None else {QUIRK_NAME: QUIRK_CONTENT}
+    if catalog is None:
+        if catalog_payload is None:
+            catalog_payload = _catalog_payload(files)
+        catalog = _catalog_bytes(catalog_payload)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, content in files.items():
+        archive.writestr(RELEASE_CATALOG_NAME, catalog)
+        for name, content in sorted(files.items()):
             archive.writestr(name, content)
     return buffer.getvalue()
 
 
-def test_valid_manifest_and_package_are_accepted() -> None:
-    """A well-formed manifest and matching ZIP produce a QuirkPackage."""
-    manifest = _manifest()
-    assert manifest.version == VERSION
-    assert manifest.released_at == "2026-12-28T00:00:00Z"
-    assert manifest.notes == "Improves ezAIoT device support."
-    assert [file.name for file in manifest.files] == ["rti_tek_sthzb.py"]
-    assert manifest.supported_devices[0].manufacturer == "Rti-Tek"
-    assert manifest.supported_devices[0].model == "STHZB"
-    assert manifest.supported_devices[0].file == "rti_tek_sthzb.py"
-
-    package = qr.validate_release_package(
-        _zip_bytes({"rti_tek_sthzb.py": DEFAULT_CONTENT.encode()}),
-        manifest,
+def _parse(
+    raw: object,
+    *,
+    version: object = VERSION,
+    released_at: object = RELEASED_AT,
+    notes: object = NOTES,
+) -> qr.QuirkRelease:
+    return qr.validate_release_package(
+        raw,
+        version=version,  # type: ignore[arg-type]
+        released_at=released_at,  # type: ignore[arg-type]
+        notes=notes,  # type: ignore[arg-type]
     )
-    assert package.version == VERSION
-    assert package.files == {"rti_tek_sthzb.py": DEFAULT_CONTENT}
 
 
-def test_release_asset_names_and_version_helpers() -> None:
-    """Asset names and strict version ordering match the contract."""
-    assert qr.release_asset_names("1.2.3") == (
-        "ezaiot-quirks-manifest-v1.json",
-        "ezaiot-zha-managed-quirks-v1.2.3.zip",
+def test_valid_package_builds_manifest_and_package() -> None:
+    """A valid single ZIP builds a manifest and a .py-only package."""
+    release = _parse(
+        _zip_bytes(catalog_payload=_catalog_payload()),
+    )
+
+    assert release.version == VERSION
+    assert release.manifest.version == VERSION
+    assert release.manifest.released_at == RELEASED_AT
+    assert release.manifest.notes == NOTES
+    assert release.manifest.files == (
+        qr.ReleaseFile(
+            name=QUIRK_NAME,
+            sha256=hashlib.sha256(QUIRK_CONTENT).hexdigest(),
+            size=len(QUIRK_CONTENT),
+        ),
+    )
+    assert release.manifest.supported_devices == (
+        qr.SupportedDevice(
+            manufacturer="Rti-Tek",
+            model="STHZB",
+            file=QUIRK_NAME,
+        ),
+    )
+    assert release.package.version == VERSION
+    assert release.package.files == {QUIRK_NAME: QUIRK_CONTENT.decode("utf-8")}
+    assert RELEASE_CATALOG_NAME not in release.package.files
+
+
+def test_valid_v0_1_0_structure_with_two_quirks() -> None:
+    """The real v0.1.0 two-file plus catalog layout is accepted."""
+    files = {
+        "rti_tek_etrv_zb01.py": b"ETRV = 1\n",
+        "rti_tek_sthzb.py": b"STHZB = 1\n",
+    }
+    release = _parse(_zip_bytes(files, catalog_payload=REAL_CATALOG))
+
+    assert [item.name for item in release.manifest.files] == list(
+        REAL_QUIRK_NAMES
+    )
+    assert [
+        (item.sha256, item.size) for item in release.manifest.files
+    ] == [
+        (
+            hashlib.sha256(files[name]).hexdigest(),
+            len(files[name]),
+        )
+        for name in REAL_QUIRK_NAMES
+    ]
+    assert [
+        (device.manufacturer, device.model, device.file)
+        for device in release.manifest.supported_devices
+    ] == [
+        ("Rti-Tek", "eTRV-ZB01", "rti_tek_etrv_zb01.py"),
+        ("Rti-Tek", "STHZB", "rti_tek_sthzb.py"),
+    ]
+    assert sorted(release.package.files) == list(REAL_QUIRK_NAMES)
+
+
+def test_release_asset_name_and_version_helpers() -> None:
+    """Asset naming and strict version ordering match the contract."""
+    assert qr.release_asset_name("1.2.3") == (
+        "ezaiot-zha-managed-quirks-v1.2.3.zip"
     )
     assert qr.is_newer_version("1.3.0", "1.2.9")
     assert not qr.is_newer_version("1.2.0", "1.2.0")
@@ -108,29 +187,66 @@ def test_release_asset_names_and_version_helpers() -> None:
         with pytest.raises(qr.QuirkReleaseError, match="invalid_release_version"):
             qr.parse_version(bad)
         with pytest.raises(qr.QuirkReleaseError):
-            qr.release_asset_names(bad)  # type: ignore[arg-type]
+            qr.release_asset_name(bad)  # type: ignore[arg-type]
 
 
-def test_manifest_bytes_reject_invalid_encoding_json_and_size() -> None:
-    """Manifest bytes must be small, UTF-8, strict JSON."""
-    good = json.dumps(_manifest_payload()).encode("utf-8")
-    assert qr.parse_release_manifest_bytes(good).version == VERSION
+def test_release_timestamp_and_notes_rules() -> None:
+    """Timestamps need a timezone; notes allow empty and truncate safely."""
+    assert qr.validate_release_timestamp(RELEASED_AT) == RELEASED_AT
+    assert qr.validate_release_timestamp("2026-12-28T12:34:56+08:00") == (
+        "2026-12-28T12:34:56+08:00"
+    )
+    for bad in (
+        "",
+        "   ",
+        "not-a-date",
+        "2026-12-28T12:34:56",
+        123,
+        "x" * 65,
+    ):
+        with pytest.raises(
+            qr.QuirkReleaseError, match="release_invalid_published_at"
+        ):
+            qr.validate_release_timestamp(bad)
+
+    assert qr.normalize_release_notes(None) == ""
+    assert qr.normalize_release_notes("") == ""
+    long_notes = "x" * (RELEASE_MAX_NOTES_LENGTH + 10)
+    assert qr.normalize_release_notes(long_notes) == (
+        long_notes[:RELEASE_MAX_NOTES_LENGTH]
+    )
+    with pytest.raises(qr.QuirkReleaseError, match="release_invalid_notes"):
+        qr.normalize_release_notes(123)
+
+
+def test_catalog_bytes_reject_invalid_encoding_json_and_size() -> None:
+    """Catalog bytes must be small, strict UTF-8 and strict JSON."""
+    good = _catalog_bytes()
+    assert qr.parse_release_catalog_bytes(good)[0].file == QUIRK_NAME
 
     cases = (
-        (b"\xff\xfe", "manifest_invalid_utf8"),
-        (b"{not json", "manifest_invalid_json"),
-        (b'{"a":1,"a":2}', "manifest_invalid_json"),
-        (b'{"a":NaN}', "manifest_invalid_json"),
-        (b"x" * (RELEASE_MAX_MANIFEST_BYTES + 1), "manifest_too_large"),
-        ("not-bytes", "manifest_invalid_bytes"),
+        ("not-bytes", "catalog_invalid_bytes"),
+        (b"\xff\xfe", "catalog_invalid_utf8"),
+        (b"{not json", "catalog_invalid_json"),
+        (
+            b'{"schema_version":1,"schema_version":1,"quirks":[]}',
+            "catalog_invalid_json",
+        ),
+        (b'{"schema_version":NaN,"quirks":[]}', "catalog_invalid_json"),
+        (
+            b'{"schema_version":Infinity,"quirks":[]}',
+            "catalog_invalid_json",
+        ),
+        (b"\xef\xbb\xbf" + good, "catalog_invalid_json"),
+        (b"x" * (RELEASE_MAX_CATALOG_BYTES + 1), "catalog_too_large"),
     )
     for raw, code in cases:
         with pytest.raises(qr.QuirkReleaseError, match=code):
-            qr.parse_release_manifest_bytes(raw)
+            qr.parse_release_catalog_bytes(raw)
 
 
-def _mutate(mutator) -> dict[str, Any]:
-    payload = _manifest_payload()
+def _mutate(mutator: Any) -> dict[str, Any]:
+    payload = _catalog_payload()
     mutator(payload)
     return payload
 
@@ -138,309 +254,535 @@ def _mutate(mutator) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("payload", "code"),
     [
-        (None, "manifest_not_object"),
-        ([], "manifest_not_object"),
-        (_mutate(lambda p: p.update(extra=True)), "manifest_unexpected_keys"),
-        (_mutate(lambda p: p.pop("notes")), "manifest_unexpected_keys"),
+        (None, "catalog_not_object"),
+        ([], "catalog_not_object"),
+        (_mutate(lambda p: p.update(extra=True)), "catalog_unexpected_keys"),
+        (_mutate(lambda p: p.pop("quirks")), "catalog_unexpected_keys"),
         (
-            _mutate(lambda p: p.update(manifest_version=True)),
-            "manifest_unsupported_version",
+            _mutate(lambda p: p.update(schema_version=True)),
+            "catalog_unsupported_version",
         ),
         (
-            _mutate(lambda p: p.update(manifest_version=2)),
-            "manifest_unsupported_version",
-        ),
-        (_mutate(lambda p: p.update(version="1.2")), "manifest_invalid_version"),
-        (
-            _mutate(lambda p: p.update(version="1.2.0-rc1")),
-            "manifest_invalid_version",
+            _mutate(lambda p: p.update(schema_version=2)),
+            "catalog_unsupported_version",
         ),
         (
-            _mutate(lambda p: p.update(released_at="not-a-date")),
-            "manifest_invalid_released_at",
+            _mutate(lambda p: p.update(schema_version="1")),
+            "catalog_unsupported_version",
         ),
         (
-            _mutate(lambda p: p.update(released_at="2026-12-28T00:00:00")),
-            "manifest_invalid_released_at",
+            _mutate(lambda p: p.update(schema_version=1.0)),
+            "catalog_unsupported_version",
         ),
-        (
-            _mutate(lambda p: p.update(released_at=123)),
-            "manifest_invalid_released_at",
-        ),
-        (
-            _mutate(lambda p: p.update(notes="x" * 1025)),
-            "manifest_invalid_notes",
-        ),
-        (_mutate(lambda p: p.update(notes=123)), "manifest_invalid_notes"),
-        (_mutate(lambda p: p.update(files=[])), "manifest_invalid_files"),
-        (_mutate(lambda p: p.update(files="x")), "manifest_invalid_files"),
+        (_mutate(lambda p: p.update(quirks=[])), "catalog_invalid_quirks"),
+        (_mutate(lambda p: p.update(quirks="x")), "catalog_invalid_quirks"),
         (
             _mutate(
                 lambda p: p.update(
-                    files=[
+                    quirks=[
                         {
-                            "name": f"q_{i}.py",
-                            "sha256": "0" * 64,
-                            "size": 0,
+                            "file": f"q_{i}.py",
+                            "manufacturer": "Rti-Tek",
+                            "model": f"M-{i}",
                         }
-                        for i in range(MAX_QUIRK_FILES + 1)
+                        for i in range(RELEASE_MAX_DEVICE_SIGNATURES + 1)
                     ]
                 )
             ),
-            "manifest_invalid_files",
-        ),
-            (
-                _mutate(lambda p: p["files"].__setitem__(0, "x")),
-                "manifest_invalid_file_entry",
-            ),
-        (
-            _mutate(lambda p: p["files"][0].update(extra=True)),
-            "manifest_unexpected_file_keys",
+            "catalog_invalid_quirks",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(name="../evil.py")),
-            "manifest_invalid_filename",
+            _mutate(lambda p: p["quirks"].__setitem__(0, "x")),
+            "catalog_invalid_quirk_entry",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(name="sub/evil.py")),
-            "manifest_invalid_filename",
+            _mutate(lambda p: p["quirks"][0].update(extra=True)),
+            "catalog_unexpected_quirk_keys",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(name="evil.txt")),
-            "manifest_invalid_filename",
+            _mutate(lambda p: p["quirks"][0].pop("model")),
+            "catalog_unexpected_quirk_keys",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(name=".hidden.py")),
-            "manifest_invalid_filename",
+            _mutate(lambda p: p["quirks"][0].update(file="../evil.py")),
+            "catalog_invalid_filename",
         ),
         (
-                _mutate(lambda p: p["files"][0].update(sha256="0" * 63)),
-            "manifest_invalid_sha256",
+            _mutate(lambda p: p["quirks"][0].update(file="sub/evil.py")),
+            "catalog_invalid_filename",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(sha256="A" * 64)),
-            "manifest_invalid_sha256",
+            _mutate(lambda p: p["quirks"][0].update(file="evil.txt")),
+            "catalog_invalid_filename",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(size=-1)),
-            "manifest_invalid_size",
+            _mutate(lambda p: p["quirks"][0].update(file=".hidden.py")),
+            "catalog_invalid_filename",
         ),
         (
-            _mutate(lambda p: p["files"][0].update(size=True)),
-            "manifest_invalid_size",
+            _mutate(lambda p: p["quirks"][0].update(file=123)),
+            "catalog_invalid_filename",
         ),
         (
-            _mutate(
-                lambda p: p["files"][0].update(size=MAX_QUIRK_FILE_BYTES + 1)
-            ),
-            "manifest_invalid_size",
+            _mutate(lambda p: p["quirks"][0].update(manufacturer="")),
+            "catalog_invalid_manufacturer",
         ),
         (
-            _mutate(
-                lambda p: p["files"].append(dict(p["files"][0]))
-            ),
-            "manifest_duplicate_file",
+            _mutate(lambda p: p["quirks"][0].update(manufacturer="   ")),
+            "catalog_invalid_manufacturer",
         ),
         (
-            _mutate(lambda p: p.update(supported_devices=[])),
-            "manifest_invalid_supported_devices",
+            _mutate(lambda p: p["quirks"][0].update(manufacturer=1)),
+            "catalog_invalid_manufacturer",
         ),
         (
-            _mutate(lambda p: p.update(supported_devices="x")),
-            "manifest_invalid_supported_devices",
+            _mutate(lambda p: p["quirks"][0].update(manufacturer="x" * 65)),
+            "catalog_invalid_manufacturer",
         ),
         (
-            _mutate(lambda p: p["supported_devices"].__setitem__(0, "x")),
-            "manifest_invalid_device_entry",
+            _mutate(lambda p: p["quirks"][0].update(model="")),
+            "catalog_invalid_model",
         ),
         (
-            _mutate(lambda p: p["supported_devices"][0].update(extra=True)),
-            "manifest_unexpected_device_keys",
+            _mutate(lambda p: p["quirks"][0].update(model="   ")),
+            "catalog_invalid_model",
         ),
         (
-            _mutate(lambda p: p["supported_devices"][0].update(manufacturer="")),
-            "manifest_invalid_manufacturer",
+            _mutate(lambda p: p["quirks"][0].update(model=1)),
+            "catalog_invalid_model",
         ),
         (
-            _mutate(lambda p: p["supported_devices"][0].update(manufacturer=1)),
-            "manifest_invalid_manufacturer",
-        ),
-        (
-            _mutate(lambda p: p["supported_devices"][0].update(model="")),
-            "manifest_invalid_model",
-        ),
-        (
-            _mutate(lambda p: p["supported_devices"][0].update(model=1)),
-            "manifest_invalid_model",
-        ),
-        (
-            _mutate(lambda p: p["supported_devices"][0].update(file="other.py")),
-            "manifest_unknown_device_file",
+            _mutate(lambda p: p["quirks"][0].update(model="x" * 129)),
+            "catalog_invalid_model",
         ),
         (
             _mutate(
-                lambda p: p["supported_devices"].append(
-                    dict(p["supported_devices"][0])
+                lambda p: p["quirks"].append(dict(p["quirks"][0]))
+            ),
+            "catalog_duplicate_device",
+        ),
+        (
+            _mutate(
+                lambda p: p["quirks"].append(
+                    {
+                        "file": "RTI_TEK_STHZB.py",
+                        "manufacturer": "Rti-Tek",
+                        "model": "OTHER",
+                    }
                 )
             ),
-            "manifest_duplicate_device",
+            "catalog_duplicate_file",
+        ),
+        (
+            _mutate(
+                lambda p: p["quirks"].append(
+                    {
+                        "file": "other.py",
+                        "manufacturer": "Rti-Tek",
+                        "model": "STHZB",
+                    }
+                )
+            ),
+            "catalog_duplicate_device",
         ),
     ],
 )
-def test_invalid_manifest_payloads_are_rejected(
+def test_invalid_catalog_payloads_are_rejected(
     payload: object, code: str
 ) -> None:
-    """Every schema and value violation has a safe rejection code."""
+    """Every catalog schema and value violation has a safe code."""
     with pytest.raises(qr.QuirkReleaseError, match=code):
-        qr.parse_release_manifest_payload(payload)
+        qr.parse_release_catalog_payload(payload)
 
 
-def test_manifest_expected_version_must_match() -> None:
-    """The tag version and manifest version must agree."""
-    with pytest.raises(qr.QuirkReleaseError, match="manifest_version_mismatch"):
-        qr.parse_release_manifest_payload(
-            _manifest_payload(version="1.2.0"), expected_version="1.3.0"
+def test_catalog_file_set_must_match_zip_python_files() -> None:
+    """Catalog entries and ZIP .py files must be exactly the same set."""
+    with pytest.raises(qr.QuirkReleaseError, match="catalog_files_mismatch"):
+        _parse(
+            _zip_bytes(
+                {QUIRK_NAME: QUIRK_CONTENT},
+                catalog_payload=_catalog_payload(
+                    {"other.py": b"x"}
+                ),
+            )
         )
-    with pytest.raises(qr.QuirkReleaseError, match="invalid_release_version"):
-        qr.parse_release_manifest_payload(
-            _manifest_payload(), expected_version="1.3"
+    with pytest.raises(qr.QuirkReleaseError, match="catalog_files_mismatch"):
+        _parse(
+            _zip_bytes(
+                {QUIRK_NAME: QUIRK_CONTENT, "extra.py": b"x"},
+                catalog_payload=_catalog_payload(
+                    {QUIRK_NAME: QUIRK_CONTENT}
+                ),
+            )
         )
+
+
+def test_same_file_can_support_multiple_device_signatures() -> None:
+    """One .py file may back several distinct manufacturer/model pairs."""
+    quirks = [
+        {"file": QUIRK_NAME, "manufacturer": "Rti-Tek", "model": "STHZB"},
+        {
+            "file": QUIRK_NAME,
+            "manufacturer": "Rti-Tek",
+            "model": "STHZB-ALT",
+        },
+    ]
+    release = _parse(
+        _zip_bytes(
+            {QUIRK_NAME: QUIRK_CONTENT},
+            catalog_payload=_catalog_payload(quirks=quirks),
+        )
+    )
+
+    assert [
+        (device.manufacturer, device.model, device.file)
+        for device in release.manifest.supported_devices
+    ] == [
+        ("Rti-Tek", "STHZB", QUIRK_NAME),
+        ("Rti-Tek", "STHZB-ALT", QUIRK_NAME),
+    ]
+    assert [item.name for item in release.manifest.files] == [QUIRK_NAME]
+    assert release.package.files == {QUIRK_NAME: QUIRK_CONTENT.decode("utf-8")}
+
+
+def test_catalog_accepts_maximum_device_signatures() -> None:
+    """The dedicated device signature limit is inclusive at 256 entries."""
+    quirks = [
+        {
+            "file": QUIRK_NAME,
+            "manufacturer": "Rti-Tek",
+            "model": f"MODEL-{index}",
+        }
+        for index in range(RELEASE_MAX_DEVICE_SIGNATURES)
+    ]
+    release = _parse(
+        _zip_bytes(
+            {QUIRK_NAME: QUIRK_CONTENT},
+            catalog_payload=_catalog_payload(quirks=quirks),
+        )
+    )
+
+    assert len(release.manifest.supported_devices) == (
+        RELEASE_MAX_DEVICE_SIGNATURES
+    )
 
 
 def test_package_rejects_bad_container_and_size() -> None:
     """Non-ZIP, empty, oversized and malformed containers are refused."""
-    manifest = _manifest()
     for raw, code in (
         ("not-bytes", "package_invalid_zip"),
         (b"", "package_invalid_zip"),
         (b"not a zip", "package_invalid_zip"),
-        (b"x" * (RELEASE_MAX_PACKAGE_BYTES + 1), "package_too_large"),
+        (
+            b"x" * (RELEASE_MAX_PACKAGE_BYTES + 1),
+            "package_too_large",
+        ),
     ):
         with pytest.raises(qr.QuirkReleaseError, match=code):
-            qr.validate_release_package(raw, manifest)
+            _parse(raw)
 
 
-def test_package_requires_exact_matching_file_set() -> None:
-    """Missing, extra and duplicated ZIP entries are refused."""
-    manifest = _manifest()
-    good = {"rti_tek_sthzb.py": DEFAULT_CONTENT.encode()}
+def test_package_limits_and_catalog_presence() -> None:
+    """32 .py plus catalog passes; 33, missing catalog/files fail."""
+    files_32 = {f"q_{i}.py": b"x" for i in range(MAX_QUIRK_FILES)}
+    release_32 = _parse(_zip_bytes(files_32))
+    assert len(release_32.package.files) == MAX_QUIRK_FILES
+    assert RELEASE_CATALOG_NAME not in release_32.package.files
 
-    with pytest.raises(qr.QuirkReleaseError, match="package_files_mismatch"):
-        qr.validate_release_package(
-            _zip_bytes({**good, "extra.py": b"x"}), manifest
-        )
-    with pytest.raises(qr.QuirkReleaseError, match="package_files_mismatch"):
-        qr.validate_release_package(
-            _zip_bytes({"other.py": DEFAULT_CONTENT.encode()}), manifest
-        )
+    files_33 = {f"q_{i}.py": b"x" for i in range(MAX_QUIRK_FILES + 1)}
+    with pytest.raises(qr.QuirkReleaseError, match="package_too_many_entries"):
+        _parse(_zip_bytes(files_33))
+
+    with pytest.raises(qr.QuirkReleaseError, match="package_missing_files"):
+        _parse(_zip_bytes({}, catalog_payload=_catalog_payload()))
 
     buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(QUIRK_NAME, QUIRK_CONTENT)
+    with pytest.raises(qr.QuirkReleaseError, match="package_missing_catalog"):
+        _parse(buffer.getvalue())
+
+
+def test_package_enforces_individual_and_total_uncompressed_limits() -> None:
+    """Single-file, catalog and total decompressed limits are enforced."""
+    oversized_py = {QUIRK_NAME: b"x" * (MAX_QUIRK_FILE_BYTES + 1)}
+    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_size"):
+        _parse(_zip_bytes(oversized_py))
+
+    oversized_catalog = b"{" + b" " * (RELEASE_MAX_CATALOG_BYTES) + b"}"
+    with pytest.raises(qr.QuirkReleaseError, match="catalog_too_large"):
+        _parse(_zip_bytes(catalog=oversized_catalog))
+
+    per_file = MAX_QUIRK_FILE_BYTES
+    many_files = {
+        f"q_{i}.py": b"x" * per_file
+        for i in range(RELEASE_MAX_UNCOMPRESSED_BYTES // per_file + 1)
+    }
+    assert len(many_files) <= MAX_QUIRK_FILES
+    assert len(many_files) * per_file > RELEASE_MAX_UNCOMPRESSED_BYTES
+    with pytest.raises(
+        qr.QuirkReleaseError, match="package_uncompressed_too_large"
+    ):
+        _parse(_zip_bytes(many_files))
+
+
+def _zip_raw(
+    items: list[tuple[object, bytes]],
+    *,
+    compression: int = zipfile.ZIP_DEFLATED,
+) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
+        for name, content in items:
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def _patch_central_entry(
+    raw: bytes,
+    filename: str,
+    *,
+    file_size: int | None = None,
+    crc: int | None = None,
+) -> bytes:
+    data = bytearray(raw)
+    eocd = data.rfind(b"PK\x05\x06")
+    assert eocd >= 0
+    cd_size = int.from_bytes(data[eocd + 12 : eocd + 16], "little")
+    cd_offset = int.from_bytes(data[eocd + 16 : eocd + 20], "little")
+    target = filename.encode("utf-8")
+    position = cd_offset
+    end = cd_offset + cd_size
+    while position < end:
+        assert data[position : position + 4] == b"PK\x01\x02"
+        name_len = int.from_bytes(
+            data[position + 28 : position + 30], "little"
+        )
+        extra_len = int.from_bytes(
+            data[position + 30 : position + 32], "little"
+        )
+        comment_len = int.from_bytes(
+            data[position + 32 : position + 34], "little"
+        )
+        name = bytes(data[position + 46 : position + 46 + name_len])
+        if name == target:
+            if crc is not None:
+                data[position + 16 : position + 20] = crc.to_bytes(4, "little")
+            if file_size is not None:
+                data[position + 24 : position + 28] = file_size.to_bytes(
+                    4, "little"
+                )
+            return bytes(data)
+        position += 46 + name_len + extra_len + comment_len
+    raise AssertionError(f"central entry not found: {filename}")
+
+
+def _set_encrypted_flag(data: bytes) -> bytes:
+    raw = bytearray(data)
+    start = 0
+    while True:
+        index = raw.find(b"PK\x03\x04", start)
+        if index < 0:
+            break
+        flags = int.from_bytes(raw[index + 6 : index + 8], "little") | 0x1
+        raw[index + 6 : index + 8] = flags.to_bytes(2, "little")
+        start = index + 4
+    start = 0
+    while True:
+        index = raw.find(b"PK\x01\x02", start)
+        if index < 0:
+            break
+        flags = int.from_bytes(raw[index + 8 : index + 10], "little") | 0x1
+        raw[index + 8 : index + 10] = flags.to_bytes(2, "little")
+        start = index + 4
+    return bytes(raw)
+
+
+def test_package_rejects_directories_symlinks_and_encryption() -> None:
+    """Directory, symlink and encrypted entries are refused."""
+    catalog = _catalog_bytes()
+
+    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
+        _parse(
+            _zip_raw(
+                [
+                    (RELEASE_CATALOG_NAME, catalog),
+                    (QUIRK_NAME, QUIRK_CONTENT),
+                    ("sub/", b""),
+                ]
+            )
+        )
+
+    link = zipfile.ZipInfo(QUIRK_NAME)
+    link.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
+        _parse(
+            _zip_raw(
+                [
+                    (RELEASE_CATALOG_NAME, catalog),
+                    (link, b"/etc/passwd"),
+                ]
+            )
+        )
+
+    with pytest.raises(qr.QuirkReleaseError, match="package_encrypted_entry"):
+        _parse(_set_encrypted_flag(_zip_bytes()))
+
+
+@pytest.mark.parametrize(
+    "compression", (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+)
+def test_package_accepts_stored_and_deflated_compression(
+    compression: int,
+) -> None:
+    """Only the explicitly allowed ZIP compression methods are accepted."""
+    raw = _zip_raw(
+        [
+            (RELEASE_CATALOG_NAME, _catalog_bytes()),
+            (QUIRK_NAME, QUIRK_CONTENT),
+        ],
+        compression=compression,
+    )
+    release = _parse(raw)
+    assert release.package.files == {QUIRK_NAME: QUIRK_CONTENT.decode("utf-8")}
+
+
+@pytest.mark.parametrize(
+    "compression", (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)
+)
+def test_package_rejects_unsupported_compression(compression: int) -> None:
+    """Unsupported compression methods are rejected before reading."""
+    raw = _zip_raw(
+        [
+            (RELEASE_CATALOG_NAME, _catalog_bytes()),
+            (QUIRK_NAME, QUIRK_CONTENT),
+        ],
+        compression=compression,
+    )
+    with pytest.raises(
+        qr.QuirkReleaseError, match="package_unsupported_compression"
+    ):
+        _parse(raw)
+
+
+def test_package_rejects_forged_small_central_directory_size() -> None:
+    """A forged small central size/CRC cannot hide larger decompressed data."""
+    hidden = b"A" * (MAX_QUIRK_FILE_BYTES + 4096)
+    forged = _patch_central_entry(
+        _zip_bytes({QUIRK_NAME: hidden}),
+        QUIRK_NAME,
+        file_size=10,
+        crc=zlib.crc32(hidden[:10]),
+    )
+    with pytest.raises(qr.QuirkReleaseError) as exc_info:
+        _parse(forged)
+    assert exc_info.value.code in {
+        "package_invalid_size",
+        "package_read_error",
+    }
+
+    actual = QUIRK_CONTENT
+    forged = _patch_central_entry(
+        _zip_bytes({QUIRK_NAME: actual}),
+        QUIRK_NAME,
+        file_size=4,
+        crc=zlib.crc32(actual),
+    )
+    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_size"):
+        _parse(forged)
+
+
+def test_package_rejects_crc_mismatch() -> None:
+    """CRC verification still rejects a same-size tampered payload."""
+    forged = _patch_central_entry(_zip_bytes(), QUIRK_NAME, crc=0)
+    with pytest.raises(qr.QuirkReleaseError, match="package_read_error"):
+        _parse(forged)
+
+
+def test_package_rejects_duplicate_entries_and_unsafe_names() -> None:
+    """Duplicate members, path traversal and non-root names are refused."""
+    catalog = _catalog_bytes()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        with zipfile.ZipFile(buffer, "w") as archive:
-            archive.writestr("rti_tek_sthzb.py", DEFAULT_CONTENT.encode())
-            archive.writestr("rti_tek_sthzb.py", DEFAULT_CONTENT.encode())
-    with pytest.raises(qr.QuirkReleaseError, match="package_duplicate_entry"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
+        duplicate = _zip_raw(
+            [
+                (RELEASE_CATALOG_NAME, catalog),
+                (QUIRK_NAME, QUIRK_CONTENT),
+                (QUIRK_NAME, QUIRK_CONTENT),
+            ]
+        )
+        duplicate_catalog = _zip_raw(
+            [
+                (RELEASE_CATALOG_NAME, catalog),
+                (RELEASE_CATALOG_NAME, catalog),
+                (QUIRK_NAME, QUIRK_CONTENT),
+            ]
+        )
+    for raw in (duplicate, duplicate_catalog):
+        with pytest.raises(qr.QuirkReleaseError, match="package_duplicate_entry"):
+            _parse(raw)
 
-
-def test_package_rejects_directories_and_unsafe_names() -> None:
-    """Directory entries and unsafe member names are refused."""
-    manifest = _manifest()
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("rti_tek_sthzb.py", DEFAULT_CONTENT.encode())
-        archive.writestr("sub/", b"")
-    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("../rti_tek_sthzb.py", DEFAULT_CONTENT.encode())
-    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
-
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("rti_tek_sthzb.py", DEFAULT_CONTENT.encode())
-        archive.writestr("sub/evil.py", b"x")
-    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
-
-
-def test_package_rejects_symlink_entry() -> None:
-    """ZIP entries flagged as symbolic links are refused."""
-    manifest = _manifest()
-    buffer = io.BytesIO()
-    info = zipfile.ZipInfo("rti_tek_sthzb.py")
-    info.external_attr = (stat.S_IFLNK | 0o777) << 16
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(info, b"/etc/passwd")
-    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
-
-
-def test_package_rejects_too_many_entries_and_oversized_member() -> None:
-    """Entry count and uncompressed member size limits are enforced."""
-    manifest = _manifest()
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for index in range(MAX_QUIRK_FILES + 1):
-            archive.writestr(f"q_{index}.py", b"x")
-    with pytest.raises(qr.QuirkReleaseError, match="package_too_many_entries"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
-
-    payload = _manifest_payload(
-        {"rti_tek_sthzb.py": DEFAULT_CONTENT.encode()}
+    casefold_duplicate = _zip_raw(
+        [
+            (RELEASE_CATALOG_NAME, catalog),
+            ("Foo.py", b"x"),
+            ("foo.py", b"y"),
+        ]
     )
-    manifest = qr.parse_release_manifest_payload(payload)
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            "rti_tek_sthzb.py", b"x" * (MAX_QUIRK_FILE_BYTES + 1)
-        )
-    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_size"):
-        qr.validate_release_package(buffer.getvalue(), manifest)
+    with pytest.raises(qr.QuirkReleaseError, match="package_duplicate_entry"):
+        _parse(casefold_duplicate)
+
+    for bad_name in (
+        "../evil.py",
+        "sub/evil.py",
+        "sub/ezaiot-managed-quirks.json",
+        "readme.txt",
+        "/evil.py",
+        "..\\evil.py",
+    ):
+        with pytest.raises(qr.QuirkReleaseError, match="package_invalid_entry"):
+            _parse(
+                _zip_raw(
+                    [
+                        (RELEASE_CATALOG_NAME, catalog),
+                        (bad_name, b"x"),
+                    ]
+                )
+            )
 
 
-def test_package_rejects_size_hash_and_utf8_mismatch() -> None:
-    """Member contents must match declared size, checksum and UTF-8."""
-    content = DEFAULT_CONTENT.encode()
+def test_package_rejects_invalid_utf8_and_read_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catalog and Quirk files must be UTF-8 and corrupt reads are mapped."""
+    with pytest.raises(qr.QuirkReleaseError, match="catalog_invalid_utf8"):
+        _parse(_zip_bytes(catalog=b"\xff\xfe"))
 
-    wrong_size = _manifest_payload()
-    wrong_size["files"][0]["size"] = len(content) + 1
-    with pytest.raises(qr.QuirkReleaseError, match="package_invalid_size"):
-        qr.validate_release_package(
-            _zip_bytes({"rti_tek_sthzb.py": content}),
-            qr.parse_release_manifest_payload(wrong_size),
-        )
-
-    wrong_hash = _manifest_payload()
-    wrong_hash["files"][0]["sha256"] = "0" * 64
-    with pytest.raises(qr.QuirkReleaseError, match="package_checksum_mismatch"):
-        qr.validate_release_package(
-            _zip_bytes({"rti_tek_sthzb.py": content}),
-            qr.parse_release_manifest_payload(wrong_hash),
-        )
-
-    raw = b"\xff\xfe"
-    bad_utf8 = _manifest({"rti_tek_sthzb.py": raw})
     with pytest.raises(qr.QuirkReleaseError, match="package_invalid_utf8"):
-        qr.validate_release_package(
-            _zip_bytes({"rti_tek_sthzb.py": raw}), bad_utf8
-        )
+        _parse(_zip_bytes({QUIRK_NAME: b"\xff\xfe"}))
 
-
-def test_package_reports_corrupt_member_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A corrupt compressed stream is reported without leaking details."""
-    manifest = _manifest()
-
-    def fail_read(self: zipfile.ZipFile, name: object) -> bytes:
+    def fail_read(self: zipfile.ZipExtFile, n: int = -1) -> bytes:
         raise zlib.error("corrupt stream")
 
-    monkeypatch.setattr(zipfile.ZipFile, "read", fail_read)
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", fail_read)
     with pytest.raises(qr.QuirkReleaseError, match="package_read_error"):
-        qr.validate_release_package(
-            _zip_bytes({"rti_tek_sthzb.py": DEFAULT_CONTENT.encode()}),
-            manifest,
-        )
+        _parse(_zip_bytes())
+
+
+def test_package_metadata_arguments_are_validated_and_truncated() -> None:
+    """Version, timestamp and notes arguments follow the metadata rules."""
+    raw = _zip_bytes()
+    with pytest.raises(qr.QuirkReleaseError, match="invalid_release_version"):
+        _parse(raw, version="1.2")
+    with pytest.raises(
+        qr.QuirkReleaseError, match="release_invalid_published_at"
+    ):
+        _parse(raw, released_at="2026-12-28T12:34:56")
+    with pytest.raises(qr.QuirkReleaseError, match="release_invalid_notes"):
+        _parse(raw, notes=123)
+
+    long_notes = "n" * (RELEASE_MAX_NOTES_LENGTH + 5)
+    release = _parse(raw, notes=long_notes)
+    assert release.notes == long_notes[:RELEASE_MAX_NOTES_LENGTH]
+    assert _parse(raw, notes="").notes == ""
+    assert _parse(raw, notes=None).notes == ""

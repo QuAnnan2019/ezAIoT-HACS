@@ -1,8 +1,9 @@
 # 发布候选检查清单与演练步骤（M5）
 
-当前版本为 `0.1.0` 发布候选。自动化检查可以在本地与 CI 执行；真实
-Home Assistant、树莓派、真机与真实 GitHub Release 的演练尚未执行，
-执行前不得把它们记为通过。
+当前版本为 `0.1.0` 发布候选。自动化检查可以在本地与 CI 执行；GitHub
+v0.1.0 Release 元数据、单 ZIP 资产下载与 ZIP/catalog 解析已在线验证，但真实
+Home Assistant 中的 Update 安装、重启、ZHA 加载，以及树莓派与真机演练尚未
+执行，执行前不得把它们记为通过。
 
 ## 版本与文件同步
 
@@ -63,15 +64,17 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
 集成仓库已确定为 `https://github.com/QuAnnan2019/ezAIoT-HACS`；
 `manifest.json` 的 `documentation`、`issue_tracker` 和 `codeowners`
 分别指向该仓库、其 Issues 页面和 `@QuAnnan2019`，不再属于待替换占位项。
+Quirk Release 来源已在 `const.py` 的 `QUIRK_RELEASE_REPOSITORY` 配置为
+`quannan2019/zigbee-quircks`，采用单 ZIP 与包内
+`ezaiot-managed-quirks.json` catalog 格式，不再属于待替换占位项。
 
 | 项目 | 当前占位 | 位置与替换要求 |
 |---|---|---|
 | 品牌素材 | demo 中暂定的 `R.` PNG 与根目录 `assets/icon.svg` | `custom_components/ezaiot/brand/` 四张 PNG 与 `assets/icon.svg`；正式发布前由品牌方提供并替换 |
-| Quirk Release 来源 | `QUIRK_RELEASE_REPOSITORY = ""` | `const.py`；填写真实 `owner/repository` 并确认 Release 清单格式后，Update/安装才能在线获取 |
 | 权威设备与型号清单 | 临时按 `manufacturer == "Rti-Tek"` 识别 | `device_status.py` 与 Quirk 清单；待正式型号映射与 12 个 Quirk 文件确认后替换 |
 | Amazon 外链 | `https://www.amazon.com/s?k=ezAIoT` | `frontend/panel-model.js` 的 `AMAZON_PLACEHOLDER_URL`；替换为按语言/地区映射的正式链接与 UTM |
 | 客服时效文案 | `Support replies within 1-2 business days (placeholder).` | `frontend/translations/en.js`；由英文文案负责人确认最终时效并删除 placeholder |
-| 签名方案（UP-07） | 未实现 | 发布清单签名格式、密钥与未签名包策略待定；正式版前确认是否强制验签 |
+| 签名方案（UP-07） | 未实现 | 发布包签名格式、密钥与未签名包策略待定；正式版前确认是否强制验签 |
 | 成功页 08 / 索评 / 持久通知 | 未实现 | 规则待用户决定；规则确认前不展示索评，也不在发布说明中宣称已有该功能 |
 | LICENSE | 仓库根目录缺少许可证文件 | 公开发布前确认法律许可文本并提交；不得自行编造 |
 | HACS 展示物料 | 截图/预览图尚未提供 | 仓库 README 已可展示；正式上架前补品牌介绍、截图或预览图 |
@@ -113,10 +116,12 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
    - 卸载集成：面板与实体移除；`/config/zha_quirks/ezaiot/` 中的 Quirk
      文件保留，按 README 手动清理。
    - 语言：HA 英文环境无缺失文案；其他语言当前回退英文。
-5. Quirk Release 与原生 Update 实体演练（需先配置真实
-   `QUIRK_RELEASE_REPOSITORY`）：Update 实体名称为 `ezAIoT Quirks`，能
-   安装较新 Release，保留一份备份，安装后 `restart_required` 可见，失败
-   时恢复旧文件，不自动更新。当前真实 GitHub 下载与完整联调仍待执行。
+5. Quirk Release 与原生 Update 实体演练（默认来源
+   `quannan2019/zigbee-quircks`，单 ZIP 包内含 `ezaiot-managed-quirks.json`
+   catalog 与 `.py` 文件）：Update 实体名称为 `ezAIoT Quirks`，能安装较新
+   Release，保留一份备份，安装后 `restart_required` 可见，失败时恢复旧
+   文件，不自动更新。GitHub 在线元数据、ZIP 下载与 ZIP/catalog 解析已验证；
+   真实 HA 中的 Update 安装、重启与完整联调仍待执行。
 6. 在真实浏览器中检查桌面/移动宽度、明暗主题、键盘焦点与屏幕阅读器，
    并记录观察结果；尚无实测性能数据。
 
@@ -139,9 +144,10 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
 ## 已知限制与证据边界
 
 - 尚未在真实 Home Assistant、树莓派、真实浏览器或物理设备上验证；
-  Quirk 自报到、ZHA 加载顺序、重启时序只有离线测试/夹具覆盖。
-- `QUIRK_RELEASE_REPOSITORY` 为空、签名未实现、型号识别规则临时、
-  成功页 08 与索评未实现、面板未接入 Update 提示、无 LICENSE、无正式品牌
-  与截图。
+  Quirk 自报到、ZHA 加载顺序、重启时序只有离线测试/夹具覆盖（GitHub
+  v0.1.0 元数据、单 ZIP 下载与解析已在线验证）。
+- 真实 HA 中的 Update 安装、重启与 ZHA 加载联调尚未执行、签名方案（UP-07）未实现，
+  型号识别规则临时、成功页 08 与索评未实现、面板未接入 Update 提示、
+  无 LICENSE、无正式品牌与截图。
 - 静态检查、Python 单元/导入测试、Node 测试与临时 zip 打包演练只能证明
   代码与元数据层的结果，不能替代 HACS 下载、HA 重启和真机验证。

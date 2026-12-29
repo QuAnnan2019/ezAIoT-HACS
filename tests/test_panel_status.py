@@ -142,7 +142,11 @@ def test_build_status_payload_scenario_a_without_devices(
 ) -> None:
     """No devices produces scenario A while directory creation still ran."""
     hass = FakeHass(tmp_path)
-    asyncio.run(async_initialize_managed_quirks(hass))
+
+    async def unconfigured(loader_hass: object) -> QuirkSourceResult:
+        return QuirkSourceResult(status=QuirkSourceStatus.NOT_CONFIGURED)
+
+    asyncio.run(async_initialize_managed_quirks(hass, unconfigured))
 
     async def fake_yaml(hass_arg: object, expected: Path) -> YamlStatus:
         return YamlStatus.MISSING

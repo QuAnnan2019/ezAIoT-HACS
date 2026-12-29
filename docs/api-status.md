@@ -103,7 +103,7 @@ Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限
 |---|---|
 | `directory` | `ready` / `missing` / `invalid` / `unavailable` |
 | `installed_version` | 通过完整性校验的已安装版本，或 `null`；每次 status 实时读取本地 manifest，Update 实体部署新包后立即反映新版本（即使重启尚未完成） |
-| `source_status` | `not_configured` / `ok` / `error`；反映集成 setup 时的来源解析：托管目录不可用，或需要首次获取但获取/部署失败为 `error`；目录有效且已有受管包（setup 不访问来源）或首次部署成功为 `ok`；仓库留空且需要首次获取时为 `not_configured`。Update 实体的周期检查结果不写回本字段 |
+| `source_status` | `not_configured` / `ok` / `error`；反映集成 setup 时的来源解析：托管目录不可用，或需要首次获取但获取/部署失败为 `error`；目录有效且已有受管包（setup 不访问来源）或首次部署成功为 `ok`；显式将 `QUIRK_RELEASE_REPOSITORY` 置空或设为纯空白且需要首次获取时为 `not_configured`。Update 实体的周期检查结果不写回本字段 |
 
 ### devices[].status
 
@@ -117,7 +117,7 @@ Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限
 | `managed_directory_missing` | 托管目录不存在且未能创建 |
 | `managed_directory_invalid` | 托管路径被文件或符号链接占用 |
 | `managed_directory_unavailable` | 文件系统错误导致无法访问 |
-| `quirk_source_not_configured` | Quirk 来源尚未配置（M1 默认占位状态） |
+| `quirk_source_not_configured` | Quirk 来源被显式置空（`QUIRK_RELEASE_REPOSITORY` 为空或纯空白）时返回 |
 | `quirk_source_error` | 获取/部署 Quirk 来源失败 |
 | `quirk_not_installed` | 来源可用但没有通过校验的已安装包 |
 
@@ -141,9 +141,9 @@ Quirk 更新安装由原生 Update 实体调用集成内部服务完成，权限
 ## M2 / M3 临时口径与未验证项
 
 - 设备识别临时按 manufacturer 精确匹配 `Rti-Tek`；权威型号清单提供后改为按 Release 清单/型号匹配。
-- Quirk 来源按 PRD 暂留空（`QUIRK_RELEASE_REPOSITORY = ""`，未配置时返回 `not_configured`）；M3 使用离线假会话与夹具包验证，尚未对接真实 GitHub Release；契约见 [Quirk 独立 Release 与 Update 实体契约](quirk-release.md)。
+- Quirk 来源配置为 `quannan2019/zigbee-quircks`（`QUIRK_RELEASE_REPOSITORY`），使用 GitHub Release 单 ZIP 与包内 `ezaiot-managed-quirks.json` catalog 格式；显式置空时仍返回 `not_configured`。已在 GitHub 在线验证 v0.1.0 元数据、单 ZIP 资产下载与 ZIP/catalog 解析；真实 HA 中的 Update 安装、重启与 ZHA 加载联调仍待执行；契约见 [Quirk 独立 Release 与 Update 实体契约](quirk-release.md)。
 - `quirks.source_status` 保持 setup 时口径；Update 实体的检查结果保存在 Update 服务自身状态，不改变本字段。面板读取 Update 状态并展示更新/重启提示尚未接入。
-- 原生 Update 实体（`update` 平台）、`restart_required` 与周期检查仅在单元测试与 HA 2026.11.2 的导入/实体基类上验证，尚未在真实 HA 实例、真实 GitHub Release 或真机联调。
+- 原生 Update 实体（`update` 平台）、`restart_required` 与周期检查仅在单元测试与 HA 2026.11.2 的导入/实体基类上验证，尚未在真实 HA 实例执行 Update 在线安装、重启或真机联调（GitHub 元数据与资产下载已在 v0.1.0 在线验证）。
 - ZHA 设备注册表 identifiers 中 IEEE 的格式（`("zha", "<ieee>")`）依据 HA 2026.11.2 `zha` 组件源码核对；尚未在真实 HA 实例与真机上联调。
 - 自报到内存注册表与设备注册表的关联已在单元测试中使用夹具验证，真机联调留待测试环境接入；Quirk 文件如何上报见 `docs/quirk-self-report.md`。
 - `homeassistant.restart` 在真实 HA 2026.11.2 / HAOS 上的断连、回连时序与多管理员并发尚未真机验证；当前仅有源码依据与 mock 测试。

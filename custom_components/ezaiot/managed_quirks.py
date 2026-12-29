@@ -163,9 +163,10 @@ def _validate_package(
             raise QuirkDeploymentError("invalid_quirk_filename")
     for raw_name in sorted(files):
         name = _validate_filename(raw_name)
-        if name in seen:
+        folded_name = name.casefold()
+        if folded_name in seen:
             raise QuirkDeploymentError("duplicate_quirk_filename")
-        seen.add(name)
+        seen.add(folded_name)
         content = files[raw_name]
         if not isinstance(content, str):
             raise QuirkDeploymentError("invalid_quirk_content")
@@ -229,9 +230,10 @@ def _parse_manifest_payload(payload: object) -> ManagedManifest:
         if set(raw_item) != {"name", "sha256", "size"}:
             raise QuirkDeploymentError("manifest_unexpected_file_keys")
         name = _validate_filename(raw_item["name"])
-        if name in seen:
+        folded_name = name.casefold()
+        if folded_name in seen:
             raise QuirkDeploymentError("manifest_duplicate_file")
-        seen.add(name)
+        seen.add(folded_name)
         sha256 = raw_item["sha256"]
         if not isinstance(sha256, str) or _SHA256_RE.fullmatch(sha256) is None:
             raise QuirkDeploymentError("manifest_invalid_sha256")

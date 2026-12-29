@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
-import re
 import stat
+import struct
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -16,12 +17,14 @@ from typing import Final, NoReturn
 from .const import (
     MAX_QUIRK_FILE_BYTES,
     MAX_QUIRK_FILES,
-    RELEASE_MANIFEST_NAME,
-    RELEASE_MANIFEST_VERSION,
-    RELEASE_MAX_MANIFEST_BYTES,
+    RELEASE_CATALOG_NAME,
+    RELEASE_CATALOG_SCHEMA_VERSION,
+    RELEASE_MAX_CATALOG_BYTES,
+    RELEASE_MAX_DEVICE_SIGNATURES,
     RELEASE_MAX_NOTES_LENGTH,
     RELEASE_MAX_PACKAGE_BYTES,
-    RELEASE_MAX_SUPPORTED_DEVICES,
+    RELEASE_MAX_PACKAGE_ENTRIES,
+    RELEASE_MAX_UNCOMPRESSED_BYTES,
     RELEASE_PACKAGE_PREFIX,
 )
 from .managed_quirks import (
@@ -31,22 +34,32 @@ from .managed_quirks import (
     validate_version,
 )
 
-_SHA256_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 _MAX_TIMESTAMP_LENGTH: Final = 64
 _MAX_MANUFACTURER_LENGTH: Final = 64
 _MAX_MODEL_LENGTH: Final = 128
-_MANIFEST_KEYS: Final = frozenset(
-    {
-        "manifest_version",
-        "version",
-        "released_at",
-        "notes",
-        "files",
-        "supported_devices",
-    }
+_ZIP_READ_CHUNK_SIZE: Final = 64 * 1024
+_CATALOG_KEYS: Final = frozenset({"schema_version", "quirks"})
+_QUIRK_KEYS: Final = frozenset({"file", "manufacturer", "model"})
+_ZIP_OPEN_ERRORS: Final = (
+    OSError,
+    EOFError,
+    ValueError,
+    OverflowError,
+    struct.error,
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
 )
-_FILE_KEYS: Final = frozenset({"name", "sha256", "size"})
-_DEVICE_KEYS: Final = frozenset({"manufacturer", "model", "file"})
+_ZIP_READ_ERRORS: Final = (
+    OSError,
+    EOFError,
+    RuntimeError,
+    NotImplementedError,
+    ValueError,
+    struct.error,
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    zlib.error,
+)
 
 
 class QuirkReleaseError(ValueError):
@@ -59,7 +72,7 @@ class QuirkReleaseError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ReleaseFile:
-    """One managed Python file declared by a Release manifest."""
+    """One managed Python file computed from a Release ZIP."""
 
     name: str
     sha256: str
@@ -118,134 +131,135 @@ def is_newer_version(candidate: str, installed: str | None) -> bool:
     return candidate_tuple > parse_version(installed)
 
 
-def release_asset_names(version: str) -> tuple[str, str]:
-    """Return the expected manifest and package asset names for a version."""
+def release_asset_name(version: str) -> str:
+    """Return the expected package asset name for a version."""
     parse_version(version)
-    return RELEASE_MANIFEST_NAME, f"{RELEASE_PACKAGE_PREFIX}{version}.zip"
+    return f"{RELEASE_PACKAGE_PREFIX}{version}.zip"
 
 
-def _reject_json_constant(value: str) -> NoReturn:
-    raise QuirkReleaseError("manifest_invalid_json")
-
-
-def _strict_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise QuirkReleaseError("manifest_invalid_json")
-        result[key] = value
-    return result
-
-
-def _loads_strict_json(text: str) -> object:
-    try:
-        return json.loads(
-            text,
-            object_pairs_hook=_strict_object_pairs,
-            parse_constant=_reject_json_constant,
-        )
-    except json.JSONDecodeError as exc:
-        raise QuirkReleaseError("manifest_invalid_json") from exc
-
-
-def _manifest_version(value: object) -> str:
-    try:
-        return validate_version(value)
-    except QuirkDeploymentError as exc:
-        raise QuirkReleaseError("manifest_invalid_version") from exc
-
-
-def _manifest_filename(value: object) -> str:
-    try:
-        return validate_filename(value)
-    except QuirkDeploymentError as exc:
-        raise QuirkReleaseError("manifest_invalid_filename") from exc
-
-
-def _manifest_timestamp(value: object) -> str:
+def validate_release_timestamp(value: object) -> str:
+    """Validate a non-empty timezone-aware ISO 8601 release timestamp."""
     if (
         not isinstance(value, str)
         or not value.strip()
         or len(value) > _MAX_TIMESTAMP_LENGTH
     ):
-        raise QuirkReleaseError("manifest_invalid_released_at")
+        raise QuirkReleaseError("release_invalid_published_at")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise QuirkReleaseError("manifest_invalid_released_at") from exc
+        raise QuirkReleaseError("release_invalid_published_at") from exc
     if parsed.tzinfo is None:
-        raise QuirkReleaseError("manifest_invalid_released_at")
+        raise QuirkReleaseError("release_invalid_published_at")
     return value
 
 
-def _manifest_files(value: object) -> tuple[ReleaseFile, ...]:
+def normalize_release_notes(value: object) -> str:
+    """Validate GitHub Release body text and truncate it to the notes limit."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise QuirkReleaseError("release_invalid_notes")
+    return value[:RELEASE_MAX_NOTES_LENGTH]
+
+
+def loads_strict_json(text: str, *, error_code: str) -> object:
+    """Decode strict JSON, rejecting duplicate keys and non-finite constants."""
+
+    def _reject_constant(_value: str) -> NoReturn:
+        raise QuirkReleaseError(error_code)
+
+    def _strict_object_pairs(
+        pairs: list[tuple[str, object]],
+    ) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise QuirkReleaseError(error_code)
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_strict_object_pairs,
+            parse_constant=_reject_constant,
+        )
+    except QuirkReleaseError:
+        raise
+    except (json.JSONDecodeError, TypeError, ValueError, RecursionError) as exc:
+        raise QuirkReleaseError(error_code) from exc
+
+
+def _catalog_filename(value: object) -> str:
+    try:
+        return validate_filename(value)
+    except QuirkDeploymentError as exc:
+        raise QuirkReleaseError("catalog_invalid_filename") from exc
+
+
+def _catalog_manufacturer(value: object) -> str:
     if (
-        not isinstance(value, list)
-        or not 1 <= len(value) <= MAX_QUIRK_FILES
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > _MAX_MANUFACTURER_LENGTH
     ):
-        raise QuirkReleaseError("manifest_invalid_files")
-    files: list[ReleaseFile] = []
-    seen: set[str] = set()
-    for raw in value:
-        if not isinstance(raw, dict):
-            raise QuirkReleaseError("manifest_invalid_file_entry")
-        if set(raw) != _FILE_KEYS:
-            raise QuirkReleaseError("manifest_unexpected_file_keys")
-        name = _manifest_filename(raw["name"])
-        if name in seen:
-            raise QuirkReleaseError("manifest_duplicate_file")
-        seen.add(name)
-        sha256 = raw["sha256"]
-        if not isinstance(sha256, str) or _SHA256_RE.fullmatch(sha256) is None:
-            raise QuirkReleaseError("manifest_invalid_sha256")
-        size = raw["size"]
-        if (
-            isinstance(size, bool)
-            or not isinstance(size, int)
-            or not 0 <= size <= MAX_QUIRK_FILE_BYTES
-        ):
-            raise QuirkReleaseError("manifest_invalid_size")
-        files.append(ReleaseFile(name=name, sha256=sha256, size=size))
-    files.sort(key=lambda item: item.name)
-    return tuple(files)
+        raise QuirkReleaseError("catalog_invalid_manufacturer")
+    return value
 
 
-def _manifest_supported_devices(
-    value: object, file_names: set[str]
+def _catalog_model(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > _MAX_MODEL_LENGTH
+    ):
+        raise QuirkReleaseError("catalog_invalid_model")
+    return value
+
+
+def parse_release_catalog_payload(
+    payload: object,
 ) -> tuple[SupportedDevice, ...]:
+    """Validate one decoded in-package catalog with exact keys and values."""
+    if not isinstance(payload, dict):
+        raise QuirkReleaseError("catalog_not_object")
+    if set(payload) != _CATALOG_KEYS:
+        raise QuirkReleaseError("catalog_unexpected_keys")
+    schema_version = payload["schema_version"]
     if (
-        not isinstance(value, list)
-        or not 1 <= len(value) <= RELEASE_MAX_SUPPORTED_DEVICES
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != RELEASE_CATALOG_SCHEMA_VERSION
     ):
-        raise QuirkReleaseError("manifest_invalid_supported_devices")
+        raise QuirkReleaseError("catalog_unsupported_version")
+    raw_quirks = payload["quirks"]
+    if (
+        not isinstance(raw_quirks, list)
+        or not 1 <= len(raw_quirks) <= RELEASE_MAX_DEVICE_SIGNATURES
+    ):
+        raise QuirkReleaseError("catalog_invalid_quirks")
+
     devices: list[SupportedDevice] = []
-    seen: set[tuple[str, str]] = set()
-    for raw in value:
+    seen_file_names: dict[str, str] = {}
+    seen_devices: set[tuple[str, str]] = set()
+    for raw in raw_quirks:
         if not isinstance(raw, dict):
-            raise QuirkReleaseError("manifest_invalid_device_entry")
-        if set(raw) != _DEVICE_KEYS:
-            raise QuirkReleaseError("manifest_unexpected_device_keys")
-        manufacturer = raw["manufacturer"]
-        model = raw["model"]
-        if (
-            not isinstance(manufacturer, str)
-            or not manufacturer.strip()
-            or len(manufacturer) > _MAX_MANUFACTURER_LENGTH
-        ):
-            raise QuirkReleaseError("manifest_invalid_manufacturer")
-        if (
-            not isinstance(model, str)
-            or not model.strip()
-            or len(model) > _MAX_MODEL_LENGTH
-        ):
-            raise QuirkReleaseError("manifest_invalid_model")
-        file_name = _manifest_filename(raw["file"])
-        if file_name not in file_names:
-            raise QuirkReleaseError("manifest_unknown_device_file")
-        key = (manufacturer, model)
-        if key in seen:
-            raise QuirkReleaseError("manifest_duplicate_device")
-        seen.add(key)
+            raise QuirkReleaseError("catalog_invalid_quirk_entry")
+        if set(raw) != _QUIRK_KEYS:
+            raise QuirkReleaseError("catalog_unexpected_quirk_keys")
+        file_name = _catalog_filename(raw["file"])
+        folded_name = file_name.casefold()
+        previous_name = seen_file_names.get(folded_name)
+        if previous_name is not None and previous_name != file_name:
+            raise QuirkReleaseError("catalog_duplicate_file")
+        manufacturer = _catalog_manufacturer(raw["manufacturer"])
+        model = _catalog_model(raw["model"])
+        device_key = (manufacturer, model)
+        if device_key in seen_devices:
+            raise QuirkReleaseError("catalog_duplicate_device")
+        seen_file_names[folded_name] = file_name
+        seen_devices.add(device_key)
         devices.append(
             SupportedDevice(
                 manufacturer=manufacturer,
@@ -256,69 +270,127 @@ def _manifest_supported_devices(
     return tuple(devices)
 
 
-def parse_release_manifest_payload(
-    payload: object, *, expected_version: str | None = None
-) -> ReleaseManifest:
-    """Validate one decoded manifest with exact keys and value rules."""
-    if not isinstance(payload, dict):
-        raise QuirkReleaseError("manifest_not_object")
-    if set(payload) != _MANIFEST_KEYS:
-        raise QuirkReleaseError("manifest_unexpected_keys")
-    manifest_version = payload["manifest_version"]
-    if (
-        isinstance(manifest_version, bool)
-        or not isinstance(manifest_version, int)
-        or manifest_version != RELEASE_MANIFEST_VERSION
-    ):
-        raise QuirkReleaseError("manifest_unsupported_version")
-    version = _manifest_version(payload["version"])
-    if expected_version is not None:
-        expected_tuple = parse_version(expected_version)
-        if expected_tuple != parse_version(version):
-            raise QuirkReleaseError("manifest_version_mismatch")
-    released_at = _manifest_timestamp(payload["released_at"])
-    notes = payload["notes"]
-    if (
-        not isinstance(notes, str)
-        or len(notes) > RELEASE_MAX_NOTES_LENGTH
-    ):
-        raise QuirkReleaseError("manifest_invalid_notes")
-    files = _manifest_files(payload["files"])
-    devices = _manifest_supported_devices(
-        payload["supported_devices"], {item.name for item in files}
-    )
-    return ReleaseManifest(
-        version=version,
-        released_at=released_at,
-        notes=notes,
-        files=files,
-        supported_devices=devices,
-    )
-
-
-def parse_release_manifest_bytes(
-    data: object, *, expected_version: str | None = None
-) -> ReleaseManifest:
-    """Decode and validate manifest bytes with strict UTF-8 and JSON."""
+def parse_release_catalog_bytes(data: object) -> tuple[SupportedDevice, ...]:
+    """Decode and validate catalog bytes with strict UTF-8 and JSON."""
     if not isinstance(data, (bytes, bytearray)):
-        raise QuirkReleaseError("manifest_invalid_bytes")
+        raise QuirkReleaseError("catalog_invalid_bytes")
     raw = bytes(data)
-    if len(raw) > RELEASE_MAX_MANIFEST_BYTES:
-        raise QuirkReleaseError("manifest_too_large")
+    if len(raw) > RELEASE_MAX_CATALOG_BYTES:
+        raise QuirkReleaseError("catalog_too_large")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise QuirkReleaseError("manifest_invalid_utf8") from exc
-    payload = _loads_strict_json(text)
-    return parse_release_manifest_payload(
-        payload, expected_version=expected_version
-    )
+        raise QuirkReleaseError("catalog_invalid_utf8") from exc
+    payload = loads_strict_json(text, error_code="catalog_invalid_json")
+    return parse_release_catalog_payload(payload)
+
+
+def _validate_zip_entries(
+    infos: list[zipfile.ZipInfo],
+) -> dict[str, zipfile.ZipInfo]:
+    if len(infos) > RELEASE_MAX_PACKAGE_ENTRIES:
+        raise QuirkReleaseError("package_too_many_entries")
+    entries: dict[str, zipfile.ZipInfo] = {}
+    seen_casefold: set[str] = set()
+    total_size = 0
+    for info in infos:
+        if info.is_dir():
+            raise QuirkReleaseError("package_invalid_entry")
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode) or stat.S_IFMT(mode) not in (
+            0,
+            stat.S_IFREG,
+        ):
+            raise QuirkReleaseError("package_invalid_entry")
+        if info.flag_bits & 0x1:
+            raise QuirkReleaseError("package_encrypted_entry")
+        if info.compress_type not in (
+            zipfile.ZIP_STORED,
+            zipfile.ZIP_DEFLATED,
+        ):
+            raise QuirkReleaseError("package_unsupported_compression")
+        name = info.filename
+        if name != RELEASE_CATALOG_NAME:
+            try:
+                name = validate_filename(name)
+            except QuirkDeploymentError as exc:
+                raise QuirkReleaseError("package_invalid_entry") from exc
+        folded_name = name.casefold()
+        if folded_name in seen_casefold:
+            raise QuirkReleaseError("package_duplicate_entry")
+        seen_casefold.add(folded_name)
+        if (
+            isinstance(info.file_size, bool)
+            or not isinstance(info.file_size, int)
+            or info.file_size < 0
+        ):
+            raise QuirkReleaseError("package_invalid_size")
+        if name == RELEASE_CATALOG_NAME:
+            if info.file_size > RELEASE_MAX_CATALOG_BYTES:
+                raise QuirkReleaseError("catalog_too_large")
+        elif info.file_size > MAX_QUIRK_FILE_BYTES:
+            raise QuirkReleaseError("package_invalid_size")
+        total_size += info.file_size
+        entries[name] = info
+    if total_size > RELEASE_MAX_UNCOMPRESSED_BYTES:
+        raise QuirkReleaseError("package_uncompressed_too_large")
+    if RELEASE_CATALOG_NAME not in entries:
+        raise QuirkReleaseError("package_missing_catalog")
+    return entries
+
+
+def _read_zip_member(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_bytes: int,
+    remaining_total: int,
+    size_code: str,
+) -> bytes:
+    """Read a member with a bounded probe size, then verify its declared size."""
+    stream_limit = min(max_bytes, remaining_total)
+    probe = copy.copy(info)
+    # Never trust the central-directory size as the decompression bound. The
+    # probe lets ZipExtFile read one byte past the allowed limit, which is
+    # enough to reject an oversized stream while still bounded in memory.
+    probe.file_size = stream_limit + 1
+    chunks: list[bytes] = []
+    length = 0
+    try:
+        with archive.open(probe) as stream:
+            while True:
+                chunk = stream.read(_ZIP_READ_CHUNK_SIZE)
+                if not chunk:
+                    break
+                if not isinstance(chunk, (bytes, bytearray)):
+                    raise QuirkReleaseError("package_read_error")
+                raw_chunk = bytes(chunk)
+                length += len(raw_chunk)
+                if length > stream_limit:
+                    if max_bytes <= remaining_total:
+                        raise QuirkReleaseError(size_code)
+                    raise QuirkReleaseError("package_uncompressed_too_large")
+                chunks.append(raw_chunk)
+    except QuirkReleaseError:
+        raise
+    except _ZIP_READ_ERRORS as exc:
+        raise QuirkReleaseError("package_read_error") from exc
+    if length != info.file_size:
+        raise QuirkReleaseError("package_invalid_size")
+    return b"".join(chunks)
 
 
 def validate_release_package(
-    package_bytes: object, manifest: ReleaseManifest
-) -> QuirkPackage:
-    """Verify a Release ZIP against its manifest and return deployable files."""
+    package_bytes: object,
+    *,
+    version: str,
+    released_at: str,
+    notes: str,
+) -> QuirkRelease:
+    """Validate one Release ZIP and build its manifest and deployable package."""
+    parse_version(version)
+    validated_released_at = validate_release_timestamp(released_at)
+    validated_notes = normalize_release_notes(notes)
     if not isinstance(package_bytes, (bytes, bytearray)):
         raise QuirkReleaseError("package_invalid_zip")
     raw = bytes(package_bytes)
@@ -329,63 +401,70 @@ def validate_release_package(
 
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
-    except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+    except _ZIP_OPEN_ERRORS as exc:
         raise QuirkReleaseError("package_invalid_zip") from exc
 
     with archive:
         try:
             infos = archive.infolist()
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        except _ZIP_OPEN_ERRORS as exc:
             raise QuirkReleaseError("package_invalid_zip") from exc
-        if len(infos) > MAX_QUIRK_FILES:
+        entries = _validate_zip_entries(infos)
+        catalog_info = entries[RELEASE_CATALOG_NAME]
+        py_infos = {
+            name: info
+            for name, info in entries.items()
+            if name != RELEASE_CATALOG_NAME
+        }
+        if not py_infos:
+            raise QuirkReleaseError("package_missing_files")
+        if len(py_infos) > MAX_QUIRK_FILES:
             raise QuirkReleaseError("package_too_many_entries")
-        entries: dict[str, zipfile.ZipInfo] = {}
-        for info in infos:
-            if info.is_dir():
-                raise QuirkReleaseError("package_invalid_entry")
-            if stat.S_ISLNK(info.external_attr >> 16):
-                raise QuirkReleaseError("package_invalid_entry")
-            if info.flag_bits & 0x1:
-                raise QuirkReleaseError("package_encrypted_entry")
-            try:
-                name = validate_filename(info.filename)
-            except QuirkDeploymentError as exc:
-                raise QuirkReleaseError("package_invalid_entry") from exc
-            if name in entries:
-                raise QuirkReleaseError("package_duplicate_entry")
-            if info.file_size > MAX_QUIRK_FILE_BYTES:
-                raise QuirkReleaseError("package_invalid_size")
-            entries[name] = info
 
-        expected_names = {item.name for item in manifest.files}
-        if set(entries) != expected_names:
-            raise QuirkReleaseError("package_files_mismatch")
+        remaining_total = RELEASE_MAX_UNCOMPRESSED_BYTES
+        catalog_raw = _read_zip_member(
+            archive,
+            catalog_info,
+            max_bytes=RELEASE_MAX_CATALOG_BYTES,
+            remaining_total=remaining_total,
+            size_code="catalog_too_large",
+        )
+        remaining_total -= len(catalog_raw)
+        devices = parse_release_catalog_bytes(catalog_raw)
+        if {device.file for device in devices} != set(py_infos):
+            raise QuirkReleaseError("catalog_files_mismatch")
 
+        release_files: list[ReleaseFile] = []
         files: dict[str, str] = {}
-        for item in manifest.files:
-            info = entries[item.name]
-            if info.file_size != item.size:
-                raise QuirkReleaseError("package_invalid_size")
+        for name in sorted(py_infos):
+            info = py_infos[name]
+            content = _read_zip_member(
+                archive,
+                info,
+                max_bytes=MAX_QUIRK_FILE_BYTES,
+                remaining_total=remaining_total,
+                size_code="package_invalid_size",
+            )
+            remaining_total -= len(content)
             try:
-                content = archive.read(info)
-            except (
-                OSError,
-                EOFError,
-                RuntimeError,
-                NotImplementedError,
-                ValueError,
-                zipfile.BadZipFile,
-                zipfile.LargeZipFile,
-                zlib.error,
-            ) as exc:
-                raise QuirkReleaseError("package_read_error") from exc
-            if len(content) != item.size:
-                raise QuirkReleaseError("package_invalid_size")
-            if hashlib.sha256(content).hexdigest() != item.sha256:
-                raise QuirkReleaseError("package_checksum_mismatch")
-            try:
-                files[item.name] = content.decode("utf-8")
+                text = content.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise QuirkReleaseError("package_invalid_utf8") from exc
+            release_files.append(
+                ReleaseFile(
+                    name=name,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                    size=len(content),
+                )
+            )
+            files[name] = text
 
-    return QuirkPackage(version=manifest.version, files=files)
+    manifest = ReleaseManifest(
+        version=version,
+        released_at=validated_released_at,
+        notes=validated_notes,
+        files=tuple(release_files),
+        supported_devices=devices,
+    )
+    package = QuirkPackage(version=version, files=files)
+    return QuirkRelease(version=version, manifest=manifest, package=package)

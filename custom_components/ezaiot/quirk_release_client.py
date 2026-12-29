@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 import aiohttp
 
 from .const import (
     RELEASE_MAX_ASSETS,
-    RELEASE_MAX_MANIFEST_BYTES,
     RELEASE_MAX_METADATA_BYTES,
     RELEASE_MAX_PACKAGE_BYTES,
     RELEASE_REQUEST_TIMEOUT_SECONDS,
@@ -19,10 +18,12 @@ from .const import (
 from .quirk_release import (
     QuirkRelease,
     QuirkReleaseError,
-    parse_release_manifest_bytes,
+    loads_strict_json,
+    normalize_release_notes,
     parse_version,
-    release_asset_names,
+    release_asset_name,
     validate_release_package,
+    validate_release_timestamp,
 )
 
 GITHUB_API_ROOT: Final = "https://api.github.com"
@@ -33,6 +34,7 @@ _RELEASE_TAG_RE: Final = re.compile(
 _REPOSITORY_PART_RE: Final = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 _GITHUB_JSON_ACCEPT: Final = "application/vnd.github+json"
 _DOWNLOAD_ACCEPT: Final = "application/octet-stream"
+_STREAM_CHUNK_SIZE: Final = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,114 +83,134 @@ class GitHubQuirkReleaseClient:
             is_api=True,
         )
         payload = self._parse_metadata(metadata)
-        tag = self._extract_tag(payload)
-        version = tag.removeprefix("v")
-        parse_version(version)
-
-        manifest_name, package_name = release_asset_names(version)
-        manifest_asset, package_asset = self._select_assets(
+        tag, version, published_at, notes = self._extract_release_fields(
+            payload
+        )
+        package_name = release_asset_name(version)
+        package_asset = self._select_package_asset(
             payload,
             tag=tag,
-            manifest_name=manifest_name,
             package_name=package_name,
         )
-
-        manifest_bytes = await self._async_get(
-            manifest_asset.url,
-            max_bytes=RELEASE_MAX_MANIFEST_BYTES,
-            accept=_DOWNLOAD_ACCEPT,
-            is_api=False,
-        )
-        if len(manifest_bytes) != manifest_asset.size:
-            raise QuirkReleaseError("release_download_size_mismatch")
-        manifest = parse_release_manifest_bytes(
-            manifest_bytes, expected_version=version
-        )
-
         package_bytes = await self._async_get(
             package_asset.url,
             max_bytes=RELEASE_MAX_PACKAGE_BYTES,
             accept=_DOWNLOAD_ACCEPT,
             is_api=False,
+            expected_size=package_asset.size,
         )
-        if len(package_bytes) != package_asset.size:
-            raise QuirkReleaseError("release_download_size_mismatch")
-        package = validate_release_package(package_bytes, manifest)
-        return QuirkRelease(
+        return validate_release_package(
+            package_bytes,
             version=version,
-            manifest=manifest,
-            package=package,
+            released_at=published_at,
+            notes=notes,
         )
 
     @staticmethod
     def _parse_metadata(metadata: bytes) -> dict[str, Any]:
         try:
-            payload = json.loads(metadata.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            text = metadata.decode("utf-8")
+        except UnicodeDecodeError as exc:
             raise QuirkReleaseError("release_invalid_metadata") from exc
+        payload = loads_strict_json(
+            text, error_code="release_invalid_metadata"
+        )
         if not isinstance(payload, dict):
             raise QuirkReleaseError("release_invalid_metadata")
         return payload
 
     @staticmethod
-    def _extract_tag(payload: dict[str, Any]) -> str:
+    def _extract_release_fields(
+        payload: dict[str, Any],
+    ) -> tuple[str, str, str, str]:
         if payload.get("draft") is True or payload.get("prerelease") is True:
             raise QuirkReleaseError("release_invalid_metadata")
         tag = payload.get("tag_name")
         if not isinstance(tag, str) or _RELEASE_TAG_RE.fullmatch(tag) is None:
             raise QuirkReleaseError("release_invalid_version")
-        return tag
+        version = tag.removeprefix("v")
+        parse_version(version)
+        published_at = validate_release_timestamp(payload.get("published_at"))
+        notes = normalize_release_notes(payload.get("body"))
+        return tag, version, published_at, notes
 
-    def _select_assets(
+    def _select_package_asset(
         self,
         payload: dict[str, Any],
         *,
         tag: str,
-        manifest_name: str,
         package_name: str,
-    ) -> tuple[ReleaseAsset, ReleaseAsset]:
+    ) -> ReleaseAsset:
         assets = payload.get("assets")
         if not isinstance(assets, list) or len(assets) > RELEASE_MAX_ASSETS:
             raise QuirkReleaseError("release_invalid_assets")
 
-        wanted = {
-            manifest_name: RELEASE_MAX_MANIFEST_BYTES,
-            package_name: RELEASE_MAX_PACKAGE_BYTES,
-        }
-        selected: dict[str, ReleaseAsset] = {}
+        selected: ReleaseAsset | None = None
         for raw in assets:
             if not isinstance(raw, dict):
                 raise QuirkReleaseError("release_invalid_assets")
             name = raw.get("name")
-            if name not in wanted:
+            if not isinstance(name, str):
+                raise QuirkReleaseError("release_invalid_assets")
+            if name != package_name:
                 continue
-            if name in selected:
+            if selected is not None:
                 raise QuirkReleaseError("release_invalid_assets")
             size = raw.get("size")
             if (
                 isinstance(size, bool)
                 or not isinstance(size, int)
-                or not 0 < size <= wanted[name]
+                or not 0 < size <= RELEASE_MAX_PACKAGE_BYTES
             ):
                 raise QuirkReleaseError("release_invalid_asset")
             download_url = raw.get("browser_download_url")
-            expected_url = (
-                f"{GITHUB_DOWNLOAD_ROOT}/{self._repository}"
-                f"/releases/download/{tag}/{name}"
-            )
-            if not isinstance(download_url, str) or download_url != expected_url:
+            if not self._matches_expected_asset_url(
+                download_url,
+                tag=tag,
+                package_name=package_name,
+            ):
                 raise QuirkReleaseError("release_invalid_asset")
-            selected[name] = ReleaseAsset(
+            selected = ReleaseAsset(
                 name=name,
                 url=download_url,
                 size=size,
             )
 
-        manifest_asset = selected.get(manifest_name)
-        package_asset = selected.get(package_name)
-        if manifest_asset is None or package_asset is None:
+        if selected is None:
             raise QuirkReleaseError("release_missing_asset")
-        return manifest_asset, package_asset
+        return selected
+
+    def _matches_expected_asset_url(
+        self,
+        download_url: object,
+        *,
+        tag: str,
+        package_name: str,
+    ) -> bool:
+        """Match GitHub's download URL while accepting owner/repo case folds."""
+        if (
+            not isinstance(download_url, str)
+            or not download_url.startswith(f"{GITHUB_DOWNLOAD_ROOT}/")
+            or "?" in download_url
+            or "#" in download_url
+            or any(character.isspace() for character in download_url)
+        ):
+            return False
+        parsed = urlsplit(download_url)
+        if parsed.scheme != "https" or parsed.netloc != "github.com":
+            return False
+        owner, repository = self._repository.split("/", 1)
+        parts = parsed.path.split("/")
+        return (
+            len(parts) == 7
+            and parts[0] == ""
+            and parts[1].casefold() == owner.casefold()
+            and parts[2].casefold() == repository.casefold()
+            and parts[3] == "releases"
+            and parts[4] == "download"
+            and parts[5] == tag
+            and parts[6] == package_name
+        )
 
     async def _async_get(
         self,
@@ -197,7 +219,10 @@ class GitHubQuirkReleaseClient:
         max_bytes: int,
         accept: str,
         is_api: bool,
+        expected_size: int | None = None,
     ) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
         try:
             async with self._session.get(
                 url,
@@ -218,21 +243,41 @@ class GitHubQuirkReleaseClient:
                         else "release_download_failed"
                     )
                 length = getattr(response, "content_length", None)
-                if (
-                    isinstance(length, int)
-                    and not isinstance(length, bool)
-                    and length > max_bytes
+                if isinstance(length, int) and not isinstance(length, bool):
+                    if length > max_bytes:
+                        raise QuirkReleaseError("release_response_too_large")
+                    if expected_size is not None and length != expected_size:
+                        raise QuirkReleaseError(
+                            "release_download_size_mismatch"
+                        )
+                async for chunk in response.content.iter_chunked(
+                    _STREAM_CHUNK_SIZE
                 ):
-                    raise QuirkReleaseError("release_response_too_large")
-                data = await response.read()
+                    if not isinstance(chunk, (bytes, bytearray)):
+                        raise QuirkReleaseError("release_invalid_response")
+                    raw_chunk = bytes(chunk)
+                    total += len(raw_chunk)
+                    if (
+                        expected_size is not None
+                        and total > expected_size
+                        and expected_size <= max_bytes
+                    ):
+                        raise QuirkReleaseError(
+                            "release_download_size_mismatch"
+                        )
+                    if total > max_bytes:
+                        raise QuirkReleaseError("release_response_too_large")
+                    if expected_size is not None and total > expected_size:
+                        raise QuirkReleaseError(
+                            "release_download_size_mismatch"
+                        )
+                    chunks.append(raw_chunk)
         except QuirkReleaseError:
             raise
         except Exception as exc:  # noqa: BLE001 - map transport faults safely
             raise QuirkReleaseError(
                 "release_request_failed" if is_api else "release_download_failed"
             ) from exc
-        if not isinstance(data, (bytes, bytearray)):
-            raise QuirkReleaseError("release_invalid_response")
-        if len(data) > max_bytes:
-            raise QuirkReleaseError("release_response_too_large")
-        return bytes(data)
+        if expected_size is not None and total != expected_size:
+            raise QuirkReleaseError("release_download_size_mismatch")
+        return b"".join(chunks)

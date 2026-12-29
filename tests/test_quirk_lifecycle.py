@@ -34,12 +34,18 @@ def _package(version: str = "1.2.0") -> mq.QuirkPackage:
     )
 
 
-def test_default_placeholder_source_creates_directory_only(
+def test_unconfigured_source_creates_directory_only(
     tmp_path: Path,
 ) -> None:
-    """M1 default setup creates the directory and reports unconfigured source."""
+    """An explicitly unconfigured source creates only the directory."""
     hass = FakeHass(tmp_path)
-    result = asyncio.run(quirk_lifecycle.async_initialize_managed_quirks(hass))
+
+    async def unconfigured(loader_hass: object) -> QuirkSourceResult:
+        return QuirkSourceResult(status=QuirkSourceStatus.NOT_CONFIGURED)
+
+    result = asyncio.run(
+        quirk_lifecycle.async_initialize_managed_quirks(hass, unconfigured)
+    )
 
     assert result is QuirkSourceStatus.NOT_CONFIGURED
     managed = mq.managed_directory_path(tmp_path)

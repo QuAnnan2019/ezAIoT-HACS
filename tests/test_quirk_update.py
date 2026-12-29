@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import io
 import json
 import zipfile
@@ -22,7 +21,6 @@ from custom_components.ezaiot.const import (
 )
 from custom_components.ezaiot.quirk_release import (
     QuirkRelease,
-    parse_release_manifest_bytes,
     validate_release_package,
 )
 from custom_components.ezaiot.quirk_source import (
@@ -106,37 +104,31 @@ def _release(
     files: dict[str, str] | None = None,
 ) -> QuirkRelease:
     files = files or {QUIRK_NAME: f"QUIRK = '{version}'\n"}
-    manifest_payload = {
-        "manifest_version": 1,
-        "version": version,
-        "released_at": "2026-12-28T00:00:00Z",
-        "notes": notes,
-        "files": [
+    catalog = {
+        "schema_version": 1,
+        "quirks": [
             {
-                "name": name,
-                "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                "size": len(content.encode("utf-8")),
-            }
-            for name, content in sorted(files.items())
-        ],
-        "supported_devices": [
-            {
+                "file": name,
                 "manufacturer": "Rti-Tek",
-                "model": "STHZB",
-                "file": sorted(files)[0],
+                "model": "STHZB" if index == 0 else f"MODEL-{index}",
             }
+            for index, name in enumerate(sorted(files))
         ],
     }
-    manifest = parse_release_manifest_bytes(
-        json.dumps(manifest_payload).encode("utf-8"),
-        expected_version=version,
-    )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, content in files.items():
+        archive.writestr(
+            "ezaiot-managed-quirks.json",
+            json.dumps(catalog).encode("utf-8"),
+        )
+        for name, content in sorted(files.items()):
             archive.writestr(name, content.encode("utf-8"))
-    package = validate_release_package(buffer.getvalue(), manifest)
-    return QuirkRelease(version=version, manifest=manifest, package=package)
+    return validate_release_package(
+        buffer.getvalue(),
+        version=version,
+        released_at="2026-12-28T00:00:00Z",
+        notes=notes,
+    )
 
 
 def _ok(release: QuirkRelease) -> QuirkSourceResult:

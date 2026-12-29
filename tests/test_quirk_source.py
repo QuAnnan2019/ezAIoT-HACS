@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import io
 import json
 import logging
@@ -13,11 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.ezaiot import quirk_source
+from custom_components.ezaiot.const import QUIRK_RELEASE_REPOSITORY
 from custom_components.ezaiot.managed_quirks import QuirkPackage
 from custom_components.ezaiot.quirk_release import (
     QuirkRelease,
     QuirkReleaseError,
-    parse_release_manifest_bytes,
     validate_release_package,
 )
 from custom_components.ezaiot.quirk_source import (
@@ -26,44 +25,47 @@ from custom_components.ezaiot.quirk_source import (
     async_get_quirk_source,
 )
 
+REPOSITORY = "quannan2019/zigbee-quircks"
+QUIRK_NAME = "rti_tek_sthzb.py"
+
 
 def _release() -> QuirkRelease:
     content = b"QUIRK = 1\n"
-    manifest_payload = {
-        "manifest_version": 1,
-        "version": "1.2.0",
-        "released_at": "2026-12-28T00:00:00Z",
-        "notes": "Fixes device support.",
-        "files": [
+    catalog = {
+        "schema_version": 1,
+        "quirks": [
             {
-                "name": "rti_tek_sthzb.py",
-                "sha256": hashlib.sha256(content).hexdigest(),
-                "size": len(content),
-            }
-        ],
-        "supported_devices": [
-            {
+                "file": QUIRK_NAME,
                 "manufacturer": "Rti-Tek",
                 "model": "STHZB",
-                "file": "rti_tek_sthzb.py",
             }
         ],
     }
-    manifest = parse_release_manifest_bytes(
-        json.dumps(manifest_payload).encode("utf-8"),
-        expected_version="1.2.0",
-    )
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("rti_tek_sthzb.py", content)
-    package = validate_release_package(buffer.getvalue(), manifest)
-    return QuirkRelease(version="1.2.0", manifest=manifest, package=package)
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "ezaiot-managed-quirks.json",
+            json.dumps(catalog).encode("utf-8"),
+        )
+        archive.writestr(QUIRK_NAME, content)
+    return validate_release_package(
+        buffer.getvalue(),
+        version="1.2.0",
+        released_at="2026-12-28T00:00:00Z",
+        notes="Fixes device support.",
+    )
+
+
+def test_default_repository_points_to_release_repository() -> None:
+    """The integration is configured for the actual Quirk release repo."""
+    assert QUIRK_RELEASE_REPOSITORY == REPOSITORY
+    assert quirk_source.QUIRK_RELEASE_REPOSITORY == REPOSITORY
 
 
 def test_empty_repository_reports_not_configured_without_network(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An empty placeholder reports not configured and skips the session."""
+    """An explicitly disabled source skips the session and reports it."""
     calls: list[str] = []
 
     def fail_session(hass: object) -> object:
@@ -96,7 +98,7 @@ def test_whitespace_repository_reports_not_configured(
 def test_configured_source_returns_verified_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A configured repository resolves through the GitHub client."""
+    """The default repository resolves through the GitHub client."""
     release = _release()
     session = SimpleNamespace(name="session")
     created: list[tuple[object, str]] = []
@@ -108,11 +110,6 @@ def test_configured_source_returns_verified_release(
         async def async_fetch_latest(self) -> QuirkRelease:
             return release
 
-    monkeypatch.setattr(
-        quirk_source,
-        "QUIRK_RELEASE_REPOSITORY",
-        "  Rti-Tek/ezaiot-quirks  ",
-    )
     monkeypatch.setattr(
         quirk_source.aiohttp_client,
         "async_get_clientsession",
@@ -126,7 +123,39 @@ def test_configured_source_returns_verified_release(
     assert result.release == release
     assert result.package == release.package
     assert isinstance(result.package, QuirkPackage)
-    assert created == [(session, "Rti-Tek/ezaiot-quirks")]
+    assert created == [(session, REPOSITORY)]
+
+
+def test_configured_repository_is_trimmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Surrounding whitespace in an override is ignored."""
+    release = _release()
+    created: list[str] = []
+
+    class FakeClient:
+        def __init__(self, session: object, repository: str) -> None:
+            created.append(repository)
+
+        async def async_fetch_latest(self) -> QuirkRelease:
+            return release
+
+    monkeypatch.setattr(
+        quirk_source,
+        "QUIRK_RELEASE_REPOSITORY",
+        "  Rti-Tek/ezaiot-quirks  ",
+    )
+    monkeypatch.setattr(
+        quirk_source.aiohttp_client,
+        "async_get_clientsession",
+        lambda hass: SimpleNamespace(),
+    )
+    monkeypatch.setattr(quirk_source, "GitHubQuirkReleaseClient", FakeClient)
+
+    result = asyncio.run(async_get_quirk_source(SimpleNamespace()))
+
+    assert result.status is QuirkSourceStatus.OK
+    assert created == ["Rti-Tek/ezaiot-quirks"]
 
 
 def test_release_validation_error_returns_error_status(
@@ -144,7 +173,7 @@ def test_release_validation_error_returns_error_status(
             raise QuirkReleaseError("release_not_found")
 
     monkeypatch.setattr(
-        quirk_source, "QUIRK_RELEASE_REPOSITORY", "Rti-Tek/ezaiot-quirks"
+        quirk_source, "QUIRK_RELEASE_REPOSITORY", REPOSITORY
     )
     monkeypatch.setattr(
         quirk_source.aiohttp_client,
@@ -174,7 +203,7 @@ def test_unexpected_source_failure_returns_error_status(
         raise RuntimeError("secret detail")
 
     monkeypatch.setattr(
-        quirk_source, "QUIRK_RELEASE_REPOSITORY", "Rti-Tek/ezaiot-quirks"
+        quirk_source, "QUIRK_RELEASE_REPOSITORY", REPOSITORY
     )
     monkeypatch.setattr(
         quirk_source.aiohttp_client,
