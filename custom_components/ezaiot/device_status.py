@@ -12,6 +12,8 @@ from . import quirk_runtime
 ZHA_DEVICE_DOMAIN: Final = "zha"
 # Provisional rule until the authoritative model list arrives (PRD 13.2).
 PROVISIONAL_EZAIOT_MANUFACTURER: Final = "Rti-Tek"
+# Release-check marker; remove after replacing the provisional identification rule.
+PROVISIONAL_DEVICE_IDENTIFICATION_RULE: Final = "manufacturer_only"
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
 
 

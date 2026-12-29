@@ -257,16 +257,35 @@ def test_strict_keeps_demo_icon_and_temporary_device_rule_blocked(
     after_svg = _run_check_only(repo, strict=True)
     assert after_svg.returncode == 1
     assert "assets/icon.svg" not in after_svg.stderr
-    assert (
-        "pre-release placeholder remains: device_status.py still uses the "
-        "provisional Rti-Tek manufacturer rule"
-    ) in after_svg.stderr
 
     device_status_path = (
         repo / "custom_components" / "ezaiot" / "device_status.py"
     )
     source = device_status_path.read_text(encoding="utf-8")
-    old_constant = 'PROVISIONAL_EZAIOT_MANUFACTURER: Final = "Rti-Tek"'
+    start = source.index("def is_ezaiot_device(")
+    end = source.index("\n\ndef build_panel_devices(", start)
+    source = (
+        source[:start]
+        + "def _matches_provisional_manufacturer(value: str | None) -> bool:\n"
+        + "    return value == PROVISIONAL_EZAIOT_MANUFACTURER\n\n\n"
+        + "def is_ezaiot_device(manufacturer: str | None, model: str | None) -> bool:\n"
+        + "    candidate = manufacturer\n"
+        + "    return _matches_provisional_manufacturer(candidate)\n"
+        + source[end:]
+    )
+    device_status_path.write_text(source, encoding="utf-8")
+
+    after_wrapped_rule = _run_check_only(repo, strict=True)
+    assert after_wrapped_rule.returncode == 1
+    assert (
+        "pre-release placeholder remains: device_status.py still uses the "
+        "provisional Rti-Tek manufacturer rule"
+    ) in after_wrapped_rule.stderr
+
+    source = device_status_path.read_text(encoding="utf-8")
+    old_constant = (
+        'PROVISIONAL_EZAIOT_MANUFACTURER: Final = "Rti-Tek"'
+    )
     assert old_constant in source
     source = source.replace(
         old_constant,
@@ -274,16 +293,19 @@ def test_strict_keeps_demo_icon_and_temporary_device_rule_blocked(
         '    "Rti-Tek": frozenset({"STHZB"}),\n'
         "}",
     )
-    old_rule = (
-        "    del model\n"
-        "    return manufacturer == PROVISIONAL_EZAIOT_MANUFACTURER"
-    )
-    assert old_rule in source
     source = source.replace(
-        old_rule,
-        "    return model in SUPPORTED_MODELS_BY_MANUFACTURER.get(\n"
-        '        manufacturer or "", frozenset()\n'
-        "    )",
+        'PROVISIONAL_DEVICE_IDENTIFICATION_RULE: Final = '
+        '"manufacturer_only"\n',
+        "",
+    )
+    start = source.index("def _matches_provisional_manufacturer(")
+    end = source.index("\ndef build_panel_devices(", start)
+    source = source.replace(
+        source[start:end],
+        "def is_ezaiot_device(manufacturer: str | None, model: str | None) -> bool:\n"
+        "    if manufacturer not in SUPPORTED_MODELS_BY_MANUFACTURER:\n"
+        "        return False\n"
+        "    return model in SUPPORTED_MODELS_BY_MANUFACTURER[manufacturer]\n",
     )
     device_status_path.write_text(source, encoding="utf-8")
 
@@ -294,6 +316,18 @@ def test_strict_keeps_demo_icon_and_temporary_device_rule_blocked(
     assert "Release validation passed: version 0.1.0, 0 warning(s)." in (
         after_device.stdout
     )
+
+
+def test_strict_rejects_missing_root_icon(tmp_path: Path) -> None:
+    """Removing the provisional root icon cannot clear the release gate."""
+    repo = _copy_repo(tmp_path)
+    _clear_other_placeholders(repo)
+    (repo / "assets" / "icon.svg").unlink()
+
+    result = _run_check_only(repo, strict=True)
+
+    assert result.returncode == 1
+    assert "missing required release asset: assets/icon.svg" in result.stderr
 
 
 def test_release_validator_reports_structural_errors(

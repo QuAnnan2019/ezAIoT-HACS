@@ -151,77 +151,19 @@ def _add_placeholder(result: ValidationResult, message: str) -> None:
     result.warnings.append(message)
 
 
-def _resolve_string_constant(
-    node: ast.expr, constants: dict[str, str]
-) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name):
-        return constants.get(node.id)
-    return None
-
-
-def _module_string_constants(tree: ast.Module) -> dict[str, str]:
-    constants: dict[str, str] = {}
-    for statement in tree.body:
-        if isinstance(statement, ast.Assign):
-            targets = statement.targets
-            value = statement.value
-        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
-            targets = [statement.target]
-            value = statement.value
-        else:
-            continue
-        resolved = _resolve_string_constant(value, constants)
-        if resolved is None:
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                constants[target.id] = resolved
-    return constants
-
-
-def _is_provisional_manufacturer_comparison(
-    node: ast.expr, constants: dict[str, str]
-) -> bool:
-    if (
-        not isinstance(node, ast.Compare)
-        or len(node.ops) != 1
-        or not isinstance(node.ops[0], ast.Eq)
-    ):
-        return False
-    left, right = node.left, node.comparators[0]
-    return (
-        isinstance(left, ast.Name)
-        and left.id == "manufacturer"
-        and _resolve_string_constant(right, constants)
-        == PROVISIONAL_DEVICE_MANUFACTURER
-    ) or (
-        isinstance(right, ast.Name)
-        and right.id == "manufacturer"
-        and _resolve_string_constant(left, constants)
-        == PROVISIONAL_DEVICE_MANUFACTURER
-    )
-
-
 def _uses_provisional_manufacturer_rule(source: str) -> bool:
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return False
-    constants = _module_string_constants(tree)
-    for statement in tree.body:
-        if not isinstance(
-            statement, (ast.FunctionDef, ast.AsyncFunctionDef)
-        ) or statement.name != "is_ezaiot_device":
-            continue
-        for node in statement.body:
-            if isinstance(node, ast.Return) and node.value is not None:
-                if _is_provisional_manufacturer_comparison(
-                    node.value, constants
-                ):
-                    return True
-    return False
+    return any(
+        isinstance(statement, ast.AnnAssign)
+        and isinstance(statement.target, ast.Name)
+        and statement.target.id == "PROVISIONAL_DEVICE_IDENTIFICATION_RULE"
+        and isinstance(statement.value, ast.Constant)
+        and statement.value.value == "manufacturer_only"
+        for statement in tree.body
+    )
 
 
 def _load_json(
@@ -538,7 +480,11 @@ def _validate_provisional_placeholders(
     root: Path, result: ValidationResult
 ) -> None:
     icon_path = root / "assets/icon.svg"
-    if icon_path.is_file():
+    if not icon_path.is_file():
+        result.errors.append(
+            "missing required release asset: assets/icon.svg"
+        )
+    else:
         icon_bytes = icon_path.read_bytes().replace(b"\r\n", b"\n").strip()
         if hashlib.sha256(icon_bytes).hexdigest() == PROVISIONAL_ROOT_ICON_SHA256:
             _add_placeholder(

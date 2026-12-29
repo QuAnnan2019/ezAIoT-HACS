@@ -48,7 +48,8 @@ git diff --check <base>..HEAD
 - `--strict` 在仍有下文“发布前必须替换的占位项”时失败；占位项全部替换后
   应在发布前执行一次。
 - 校验器会为根目录 demo `assets/icon.svg` 与 `device_status.py` 的临时
-  `Rti-Tek` 厂商识别规则发出占位警告；替换为正式素材和型号规则后自动解除。
+  `Rti-Tek` 厂商识别规则发出占位警告；临时规则由显式常量标记，替换为
+  正式型号表后须移除该标记。`assets/icon.svg` 缺失会作为错误阻止发布。
 - 校验器拒绝集成目录中的 `__pycache__` 与 `.pyc` / `.pyo`；如果先手动
   导入过集成，请先清理缓存，或在运行 pytest 时使用
   `PYTHONDONTWRITEBYTECODE=1`（`tests/conftest.py` 在测试进程中已禁用字节码
