@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,32 @@ def test_manifest_metadata() -> None:
     assert manifest["iot_class"] == "local_polling"
     assert manifest["requirements"] == []
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
+    assert manifest["documentation"].startswith("https://github.com/")
+    assert manifest["issue_tracker"].startswith("https://github.com/")
+    assert manifest["issue_tracker"].endswith("/issues")
+    assert isinstance(manifest["codeowners"], list)
+    assert manifest["codeowners"]
+    for owner in manifest["codeowners"]:
+        assert re.fullmatch(
+            r"@[A-Za-z0-9-]+(?:/[A-Za-z0-9._-]+)?", owner
+        )
+
+
+def test_brand_icons_are_valid_pngs() -> None:
+    """Brand placeholders are valid PNG files with the agreed sizes."""
+    brand = INTEGRATION_DIR / "brand"
+    expected_sizes = {
+        "icon.png": 256,
+        "icon@2x.png": 512,
+        "dark_icon.png": 256,
+        "dark_icon@2x.png": 512,
+    }
+    for name, size in expected_sizes.items():
+        data = (brand / name).read_bytes()
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        assert len(data) > 32
+        width, height = struct.unpack(">II", data[16:24])
+        assert (width, height) == (size, size)
 
 
 def test_integration_version_stays_in_sync() -> None:
