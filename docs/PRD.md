@@ -471,7 +471,7 @@ zha:
 
 ### 13.2 待补资料与待确认项
 
-1. 新集成仓库的 GitHub 地址与发布权限；确认当前工作区 `project-workspace` 作为正式代码库。
+1. 新集成仓库的 GitHub 地址与发布权限；确认正式代码库。
 2. Quirk 来源仓库地址（当前留空）、Release 清单格式、版本号规则、是否需要签名以及正式版是否允许未签名包。
 3. setup 释放 Quirk 的来源假设：从配置的 Quirk 来源拉取最新 Release；来源为空或不可达时的降级表现（当前设计：显示错误态并重试，开发测试使用夹具）。请确认是否还需要集成包内置离线兜底 Quirk。
 4. 权威支持型号清单：营销名（WT800 / TRV-100 / STH1Z 等）与 zigpy manufacturer/model 的映射；12 个 Quirk 文件清单；在未获取到 Release 清单前如何识别 ezAIoT 设备。
