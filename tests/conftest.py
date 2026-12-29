@@ -13,6 +13,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION_DIR = ROOT / "custom_components" / "ezaiot"
 
+# The release validator rejects bytecode caches inside the integration tree.
+sys.dont_write_bytecode = True
+
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

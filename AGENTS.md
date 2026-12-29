@@ -16,6 +16,7 @@ specifies; do not change product behaviour without updating the PRD first.
   helpers and rendering.
 - `docs/`: tracked project documentation. `docs/PRD.md` is the product
   baseline; other design notes belong here too.
+- `scripts/`: standalone release validation and temporary packaging rehearsal.
 - `assets/`: repository level brand assets.
 
 ## Boundaries
@@ -57,7 +58,7 @@ python3.14 -m venv .venv
 Run the checks that CI runs:
 
 ```bash
-.venv/bin/python -m ruff check custom_components tests
+.venv/bin/python -m ruff check custom_components tests scripts
 .venv/bin/python -m pytest
 node --check custom_components/ezaiot/frontend/ezaiot-panel.js
 node --check custom_components/ezaiot/frontend/panel-model.js
@@ -73,6 +74,16 @@ python -m json.tool hacs.json
 python -m json.tool custom_components/ezaiot/manifest.json
 python -m json.tool custom_components/ezaiot/strings.json
 python -m json.tool custom_components/ezaiot/translations/en.json
+
+Validate the release metadata and rehearse packaging in a temporary directory:
+
+```bash
+python scripts/validate_release.py
+```
+
+The validator exits non-zero on errors and never writes release artifacts into
+the repository. Run it with `--strict` after replacing the pre-release
+placeholders listed in [docs/release-checklist.md](docs/release-checklist.md).
 ```
 
 ## Testing rules
