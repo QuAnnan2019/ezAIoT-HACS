@@ -174,7 +174,10 @@ Update 服务操作错误（`QuirkUpdateError.code`）：
 5. 成功后把上一版原子旋转为唯一备份；若提交后中断，恢复时补齐备份
    旋转并清理残留。备份路径被普通文件或符号链接
    占用时报 `invalid_backup_path`，写入失败时报 `quirk_backup_failed`，
-   两种情况都会把活跃文件回滚到旧版本并保留原备份。
+   两种情况都会把活跃文件回滚到旧版本并保留原备份。若旋转失败后连
+   原备份也无法重新挂回规范路径，则报 `quirk_backup_recovery_failed`、
+   保留撤销日志和仍可达的完整备份；下次读取按提交点继续恢复，再次失败
+   时 `read_manifest()` 返回 `None` 并保留日志供后续重试。
 6. 只保留一份上一版备份；每次升级覆盖更早的备份。
 
 `rollback_package(config_dir)` 是内部恢复接口，未暴露到面板或
@@ -232,8 +235,8 @@ resetup 读到相同令牌时保留重启标记。合法令牌缺失或损坏时
 `async_install(version=None)` 在同一把锁内执行。没有可用更新或版本不匹配
 时直接拒绝；随后置 `in_progress = true` 并通知监听者，在 executor 中部署
 文件；部署成功后向 Store 写入
-`{"restart_required": true, "pending_version": 已部署版本,
-"process_token": 当前进程令牌}`。部署失败时报
+`{"restart_required": true, "pending_version": "已部署版本",
+"process_token": "当前进程令牌"}`。部署失败时报
 `quirk_install_failed`，原有文件、已安装版本与可用更新保持不变。Store
 写入失败时调用 `rollback_package` 恢复旧包并报
 `quirk_update_state_unavailable`；若连回滚也失败，则重新读取本地 manifest
