@@ -525,20 +525,26 @@ def _backup_root_is_verified(managed_dir: Path) -> bool:
 def _cleanup_backup_leftovers(managed_dir: Path) -> None:
     """Remove backup staging and, when safe, retired or displaced copies."""
     canonical_ready = _backup_root_is_verified(managed_dir)
-    prefixes = [f"{BACKUP_DIRNAME}.tmp-"]
-    if canonical_ready:
-        prefixes.extend(
-            [
-                f"{BACKUP_DIRNAME}.old-",
-                f"{BACKUP_DIRNAME}.failed-",
-            ]
-        )
+    prefixes = (
+        f"{BACKUP_DIRNAME}.tmp-",
+        f"{BACKUP_DIRNAME}.old-",
+        f"{BACKUP_DIRNAME}.failed-",
+    )
     removed = False
     for entry in managed_dir.iterdir():
-        if not entry.name.startswith(tuple(prefixes)):
+        if not entry.name.startswith(prefixes):
             continue
         if entry.is_symlink() or not entry.is_dir():
             continue
+        if not canonical_ready:
+            if not entry.name.startswith(f"{BACKUP_DIRNAME}.tmp-"):
+                continue
+            try:
+                _read_backup_from_directory(entry)
+            except QuirkDeploymentError:
+                pass
+            else:
+                continue
         shutil.rmtree(entry, ignore_errors=True)
         removed = True
     if removed:

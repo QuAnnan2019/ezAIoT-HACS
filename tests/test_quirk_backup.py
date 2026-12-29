@@ -603,6 +603,67 @@ def test_cleanup_preserves_only_reachable_failed_backup(
     assert (failed / "rti_old.py").read_text(encoding="utf-8") == "old\n"
 
 
+def test_cleanup_preserves_only_complete_backup_in_tmp(
+    tmp_path: Path,
+) -> None:
+    """A complete backup moved into a tmp directory is not deleted."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    tmp_backup = managed / f"{BACKUP_DIRNAME}.tmp-only-complete"
+    _backup_root(tmp_path).rename(tmp_backup)
+
+    mq.read_manifest(tmp_path)
+
+    assert tmp_backup.is_dir()
+    assert (tmp_backup / BACKUP_MANIFEST_FILENAME).is_file()
+    assert (tmp_backup / "rti_old.py").read_text(encoding="utf-8") == "old\n"
+    assert not _backup_root(tmp_path).exists()
+
+
+def test_cleanup_removes_incomplete_tmp_without_canonical_backup(
+    tmp_path: Path,
+) -> None:
+    """An incomplete tmp directory is removed even without canonical backup."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    saved = tmp_path / "saved-backup"
+    _backup_root(tmp_path).rename(saved)
+    incomplete = managed / f"{BACKUP_DIRNAME}.tmp-incomplete"
+    incomplete.mkdir()
+    (incomplete / BACKUP_MANIFEST_FILENAME).write_text(
+        "{not json", encoding="utf-8"
+    )
+
+    mq.read_manifest(tmp_path)
+
+    assert not incomplete.exists()
+    assert saved.is_dir()
+
+
+def test_cleanup_removes_tmp_once_canonical_backup_is_complete(
+    tmp_path: Path,
+) -> None:
+    """A complete canonical backup makes stale tmp copies removable."""
+    mq.deploy_package(tmp_path, _v12())
+    mq.deploy_package(tmp_path, _v13())
+    managed = mq.managed_directory_path(tmp_path)
+    stale_tmp = managed / f"{BACKUP_DIRNAME}.tmp-complete-stale"
+    _backup_root(tmp_path).rename(stale_tmp)
+    # Recreate a valid canonical backup while the complete tmp copy remains.
+    canonical = _backup_root(tmp_path)
+    canonical.mkdir()
+    for entry in stale_tmp.iterdir():
+        (canonical / entry.name).write_bytes(entry.read_bytes())
+    assert mq.read_backup_manifest(tmp_path) is not None
+
+    mq.read_manifest(tmp_path)
+
+    assert not stale_tmp.exists()
+    assert _backup_root(tmp_path).is_dir()
+
+
 def test_backup_recovery_failure_journal_resolves_on_next_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
