@@ -74,6 +74,7 @@ python -m json.tool hacs.json
 python -m json.tool custom_components/ezaiot/manifest.json
 python -m json.tool custom_components/ezaiot/strings.json
 python -m json.tool custom_components/ezaiot/translations/en.json
+```
 
 Validate the release metadata and rehearse packaging in a temporary directory:
 
@@ -84,7 +85,6 @@ python scripts/validate_release.py
 The validator exits non-zero on errors and never writes release artifacts into
 the repository. Run it with `--strict` after replacing the pre-release
 placeholders listed in [docs/release-checklist.md](docs/release-checklist.md).
-```
 
 ## Testing rules
 
