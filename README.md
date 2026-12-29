@@ -48,7 +48,7 @@ is English-only in this release.
 
 1. In HACS open **Integrations**, use the three-dot menu to open
    **Custom repositories**, paste
-   `https://github.com/RtiTek/ezAIoT-HACS`, choose **Integration** as the
+   `https://github.com/QuAnnan2019/ezAIoT-HACS`, choose **Integration** as the
    category, and add it.
 2. Search for **ezAIoT** in HACS, download it, and restart Home Assistant.
    HACS cannot execute integration setup, so the first installation must go

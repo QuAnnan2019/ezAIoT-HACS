@@ -36,13 +36,13 @@ def test_manifest_metadata() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"])
     assert (
         manifest["documentation"]
-        == "https://github.com/RtiTek/ezAIoT-HACS"
+        == "https://github.com/QuAnnan2019/ezAIoT-HACS"
     )
     assert (
         manifest["issue_tracker"]
-        == "https://github.com/RtiTek/ezAIoT-HACS/issues"
+        == "https://github.com/QuAnnan2019/ezAIoT-HACS/issues"
     )
-    assert manifest["codeowners"] == ["@RtiTek"]
+    assert manifest["codeowners"] == ["@QuAnnan2019"]
 
 
 def test_brand_icons_are_valid_pngs() -> None:
