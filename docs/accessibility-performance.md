@@ -56,7 +56,8 @@
 
 - `node --check custom_components/ezaiot/frontend/ezaiot-panel.js`
   以及 `panel-model.js`、`i18n.js`、`translations/en.js`。
-- `node --test tests/js`：覆盖文本转义与卡片解锁条件、复制/下载、弹窗
+- `node --test tests/js/i18n.test.mjs tests/js/panel-model.test.mjs
+  tests/js/panel-runtime.test.mjs`：覆盖文本转义与卡片解锁条件、复制/下载、弹窗
   焦点循环与 `Escape`、焦点回收、轮询停顿与 payload 未变不重渲染、
   下载 URL 延迟回收、语言切换重渲染。
 - `.venv\Scripts\python.exe -m pytest`：覆盖面板静态契约、后端权限、

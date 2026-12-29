@@ -43,7 +43,9 @@ jobs:
         run: |
           find custom_components/ezaiot/frontend -name '*.js' -print0 | xargs -0 -n1 node --check
       - name: Run panel JavaScript tests
-        run: node --test tests/js
+        run: >-
+          node --test tests/js/i18n.test.mjs
+          tests/js/panel-model.test.mjs tests/js/panel-runtime.test.mjs
       - name: Check whitespace
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.before }}"

@@ -33,7 +33,7 @@ node --check custom_components/ezaiot/frontend/ezaiot-panel.js
 node --check custom_components/ezaiot/frontend/panel-model.js
 node --check custom_components/ezaiot/frontend/i18n.js
 node --check custom_components/ezaiot/frontend/translations/en.js
-node --test tests/js
+node --test tests/js/i18n.test.mjs tests/js/panel-model.test.mjs tests/js/panel-runtime.test.mjs
 python scripts/validate_release.py
 git diff --check <base>..HEAD
 ```
