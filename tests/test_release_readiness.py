@@ -379,8 +379,8 @@ def test_release_checklist_documents_placeholders_and_steps() -> None:
         encoding="utf-8"
     )
     for token in (
-        "https://github.com/RtiTek/ezAIoT-HACS",
-        "@RtiTek",
+        "https://github.com/QuAnnan2019/ezAIoT-HACS",
+        "@QuAnnan2019",
         "QUIRK_RELEASE_REPOSITORY",
         "(placeholder)",
         "Rti-Tek",

@@ -60,9 +60,9 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
 
 ## 发布前必须替换的占位项
 
-集成仓库已确定为 `https://github.com/RtiTek/ezAIoT-HACS`；
+集成仓库已确定为 `https://github.com/QuAnnan2019/ezAIoT-HACS`；
 `manifest.json` 的 `documentation`、`issue_tracker` 和 `codeowners`
-分别指向该仓库、其 Issues 页面和 `@RtiTek`，不再属于待替换占位项。
+分别指向该仓库、其 Issues 页面和 `@QuAnnan2019`，不再属于待替换占位项。
 
 | 项目 | 当前占位 | 位置与替换要求 |
 |---|---|---|
@@ -86,7 +86,7 @@ CI（`.github/workflows/ci.yml`）运行相同的 Python/JS/JSON/发布校验与
 树莓派测试实例和设备真机验证另行记录实际结果。
 
 1. 在 HACS 的 Integrations 页面通过三点菜单进入
-   **Custom repositories**，粘贴 `https://github.com/RtiTek/ezAIoT-HACS`，
+   **Custom repositories**，粘贴 `https://github.com/QuAnnan2019/ezAIoT-HACS`，
    类别选择 **Integration**，添加自定义仓库。
 2. 搜索 ezAIoT，在 HACS 中下载，然后重启 Home Assistant。HACS 下载阶段
    不能执行集成 setup，首次安装必须经过重启。
